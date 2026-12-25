@@ -713,9 +713,10 @@
 
   (define (await! c events deadline)
     (let ([socket (with-libpq (c address) (PQsocket address))])
-      (let ([in-time? (or (fx< socket 0) (poll! (pg-connection-poll-set c) socket events deadline))])
-        (when (pg-connection-abandoned? c) (raise (abandoned (pg-connection-operation c))))
-        in-time?)))
+      (or (fx< socket 0) (poll! (pg-connection-poll-set c) socket events deadline))))
+
+  (define (check-kept c)
+    (when (pg-connection-abandoned? c) (raise (abandoned (pg-connection-operation c)))))
 
   ;; #f when the connection is lost; what libpq gives next says how.
   (define (read-input! c)
@@ -729,6 +730,7 @@
   ;; messages to be read. A failure to send shows in the results.
   (define (flush! c)
     (let loop ()
+      (check-kept c)
       (when (fx= 1 (with-libpq (c address) (PQflush address)))
         (await! c (fxior pollin pollout) #f)
         (when (read-input! c) (loop)))))
@@ -744,6 +746,8 @@
         (lambda (sql on-chunk copy-in copy-out)
           (new sql on-chunk copy-in copy-out #f '() #f #f)))))
 
+  ;; A report of the server's, or a failure of this library's; the first
+  ;; counts.
   (define (fail! x failure)
     (unless (exchange-failure x) (exchange-failure-set! x failure)))
 
@@ -805,20 +809,30 @@
          (let ([rows (PQntuples result)])
            (and (fx> rows 0)
                 (read-chunk result rows (PQnfields result)
-                  (fx= (PQclientEncoding address) encoding-utf8))))]
+                  (utf-8-connection? address))))]
         [(fx= status result-command-ok) (tag!) #f]
-        [(fx= status result-empty-query) 'empty]
+        [(fx= status result-empty-query) #f]
         [(fx= status result-copy-in) 'copy-in]
         [(or (fx= status result-copy-out) (fx= status result-copy-both)) 'copy-out]
         [else
-         (fail! x
-           (error-failure (pg-connection-operation c)
-             (if (fx= (PQstatus address) connection-bad) make-pg-connection-error make-pg-error)
-             (result-report result) (list (exchange-sql x))))
+         (fail! x (result-report result))
          #f])))
+
+  ;; The report that ends a connection comes before its end does, so only
+  ;; when nothing is left to read can a lost connection be told.
+  (define (outcome-failure c x)
+    (let ([failure (exchange-failure x)])
+      (if (pg-report? failure)
+          (error-failure (pg-connection-operation c)
+            (if (with-libpq (c address) (fx= (PQstatus address) connection-bad))
+                make-pg-connection-error
+                make-pg-error)
+            failure (list (exchange-sql x)))
+          failure)))
 
   ;; The next result as read made it, 'none when none is left, or 'busy.
   (define (next-result! c read)
+    (check-kept c)
     (with-libpq (c address)
       (if (PQisBusy address)
           'busy
@@ -836,7 +850,7 @@
       (let ([r (next-result! c read)])
         (deliver-notices! c)
         (cond
-          [(eq? r 'none) (exchange-failure x)]
+          [(eq? r 'none) (outcome-failure c x)]
           [(eq? r 'busy) (await-input! c) (loop)]
           [(chunk? r)
            (unless ((exchange-on-chunk x) x r)
@@ -845,9 +859,6 @@
            (loop)]
           [(eq? r 'copy-in) ((exchange-copy-in x) x) (loop)]
           [(eq? r 'copy-out) ((exchange-copy-out x) x) (loop)]
-          [(eq? r 'empty)
-           (fail! x (violation (pg-connection-operation c) "SQL text holds no statement" (exchange-sql x)))
-           (loop)]
           [else (loop)]))))
 
   (define (refuse-copy-in c)
@@ -901,11 +912,21 @@
   (define (check-procedure who x)
     (unless (procedure? x) (assertion-violationf who "~s is not a procedure" x)))
 
-  ;; SET client_encoding makes the server read and write another encoding.
+  ;; SET client_encoding makes the server read and write another encoding,
+  ;; or, with SQL_ASCII, the bytes as the database has them. A database that
+  ;; is itself SQL_ASCII holds bytes of any kind, and only that setting
+  ;; reads one that is not UTF-8.
+  (define (utf-8-connection? address)
+    (let ([encoding (PQclientEncoding address)])
+      (or (fx= encoding encoding-utf8)
+          (and (fx= encoding encoding-none)
+               (member (PQparameterStatus address "server_encoding") '("UTF8" "SQL_ASCII"))
+               #t))))
+
   (define (encoding-problem who c text)
     (and (not (string-ascii? text))
-         (not (with-libpq (c address) (fx= (PQclientEncoding address) encoding-utf8)))
-         (violation who "client_encoding is not UTF8, so only ASCII text can be sent" text)))
+         (not (with-libpq (c address) (utf-8-connection? address)))
+         (violation who "text is not ASCII, and client_encoding is not UTF8" text)))
 
   (define bytea-type 17)
 
@@ -967,7 +988,10 @@
           (send-statement! c sql arguments)
           (begin
             (with-libpq (c address) (PQsetChunkedRowsMode address rows-per-chunk))
-            (or (run-exchange! c x) x)))))
+            (cond
+              [(run-exchange! c x)]
+              [(or (pair? (exchange-tags x)) (exchange-stopped? x)) x]
+              [else (violation who "SQL text holds no statement" sql)])))))
 
   (define (statement who c sql arguments on-chunk)
     (call-with-connection who c
@@ -1402,6 +1426,7 @@
   ;; #f when the connection is lost.
   (define (put-copy! c bytes)
     (let loop ()
+      (check-kept c)
       (let ([n (with-libpq (c address) (PQputCopyData address bytes (bytevector-length bytes)))])
         (cond
           [(fx> n 0) (flush! c) #t]
@@ -1412,6 +1437,7 @@
   (define (read-copy! c proc)
     (let ([cell (make-bytevector 8)])
       (let loop ()
+        (check-kept c)
         (let ([r (with-libpq (c address)
                    (let ([n (PQgetCopyData address cell 1)])
                      (cond
@@ -1493,6 +1519,7 @@
       (lambda ()
         (with-state c (pg-connection-waiting?-set! c #t))
         (let loop ()
+          (check-kept c)
           (let ([r (with-libpq (c address)
                      (let ([p (PQnotifies address)])
                        (cond

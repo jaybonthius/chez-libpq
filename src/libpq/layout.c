@@ -76,6 +76,7 @@ int main(void)
     CONSTANT("transaction-open", PQTRANS_INTRANS);
     CONSTANT("transaction-failed", PQTRANS_INERROR);
     CONSTANT("encoding-utf8", PG_UTF8);
+    CONSTANT("encoding-none", PG_SQL_ASCII);
 
     /* Fields of libpq's own connection structure, for what its interface
        leaves out. */
