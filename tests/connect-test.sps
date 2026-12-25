@@ -220,21 +220,3 @@
     (test "keepalive settings reach the socket"
       (with-connection-to (tcp-with '("keepalives_idle" . 17) '("keepalives_interval" . 5))
         (lambda (c) (check (memv 17 (keepalive-idles))))))))
-
-(define c-dup (foreign-procedure "dup" (int) int))
-(define c-close (foreign-procedure "close" (int) int))
-
-(test "a connection is not made when no descriptor is left for giving it up"
-  ;; Connections that earlier tests lost would give descriptors back.
-  (full-collect)
-  (pg-close (make-pg-connection local-settings))
-  (let* ([taken (let loop ([taken '()])
-                  (let ([fd (c-dup 0)]) (if (< fd 0) taken (loop (cons fd taken)))))]
-         ;; Two for the pipe and one for the socket.
-         [spare (list (car taken) (cadr taken) (caddr taken))])
-    (for-each c-close spare)
-    (let ([raised (guard (x [#t x]) (pg-open local-settings) #f)])
-      (for-each c-close (cdddr taken))
-      (check (pg-connection-error? raised))
-      (check-equal? "cannot duplicate the socket's descriptor" (condition-message raised))))
-  (with-connection-to local-settings (lambda (c) (check-equal? "1" (pg-value c "select 1")))))

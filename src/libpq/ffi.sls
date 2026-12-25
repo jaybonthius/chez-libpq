@@ -15,8 +15,7 @@
 
     PQputCopyData PQputCopyEnd PQgetCopyData PQfreemem PQnotifies
 
-    c-poll c-pipe c-read c-write c-close c-set-close-on-exec c-duplicate c-shutdown
-    memcpy-from-c memcpy-to-address)
+    c-poll c-pipe c-read c-write c-close c-set-close-on-exec memcpy-from-c memcpy-to-address)
   (import (chezscheme) (libpq layout))
 
   (define c-dlopen
@@ -33,9 +32,6 @@
   (define c-close (foreign-procedure "close" (int) int))
   (define c-fcntl (foreign-procedure (__varargs_after 2) "fcntl" (int int int) int))
   (define (c-set-close-on-exec fd) (c-fcntl fd f-setfd fd-cloexec))
-  (define (c-duplicate fd) (c-fcntl fd f-dupfd-cloexec 0))
-  (define (c-shutdown fd) (c-shutdown* fd shut-rdwr))
-  (define c-shutdown* (foreign-procedure "shutdown" (int int) int))
   (define memcpy-from-c (foreign-procedure __atomic "memcpy" (u8* uptr size_t) uptr))
   (define memcpy-to-address (foreign-procedure __atomic "memcpy" (uptr uptr size_t) uptr))
 

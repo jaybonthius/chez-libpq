@@ -154,7 +154,7 @@
     (nongenerative) (sealed #t)
     (fields lock changed wake-in wake-out poll-set
             (mutable state) (mutable abandoned?) (mutable given-up?) (mutable users) (mutable uses)
-            (mutable address) (mutable socket-copy)
+            (mutable address)
             (mutable cancel-address) (mutable canceling?) (mutable cancel-outcome)
             (mutable connect-outcome) (mutable call-deadline)
             (mutable operation) (mutable sql) (mutable waiting?) (mutable interrupted?)
@@ -167,7 +167,7 @@
         (lambda (requested wake-in wake-out)
           (new (make-mutex) (make-condition) wake-in wake-out (make-poll-set wake-in)
                'new #f #f 0 0
-               0 #f
+               0
                0 #f #f
                #f #f
                #f #f #f #f
@@ -194,18 +194,26 @@
 
   (define (changed! c) (condition-broadcast (pg-connection-changed c)))
 
-  ;; A plain foreign call keeps every thread from collecting, and disabled
-  ;; interrupts keep this one from starting a collection, so the addresses
-  ;; of ordinary bytevectors stand still in the body.
+  ;; Calls libpq with the lock held, so that a connection given up by another
+  ;; thread is freed between two such calls and never during one; from then
+  ;; on this raises. A plain foreign call keeps every thread from
+  ;; collecting, and disabled interrupts keep this one from starting a
+  ;; collection, so the addresses of ordinary bytevectors stand still in the
+  ;; body.
   (define-syntax with-libpq
     (syntax-rules ()
       [(_ (connection address) e1 e2 ...)
-       (let ([c connection])
-         (with-interrupts-disabled
-           (receiving c)
-           (let* ([address (pg-connection-address c)] [result (let () e1 e2 ...)])
-             (receiving #f)
-             result)))]))
+       (let* ([c connection]
+              [result (with-state c
+                        (let ([address (pg-connection-address c)])
+                          (and (not (eqv? address 0))
+                               (begin
+                                 (receiving c)
+                                 (let ([result (let () e1 e2 ...)])
+                                   (receiving #f)
+                                   (list result))))))])
+         (unless result (raise (abandoned (pg-connection-operation c))))
+         (car result))]))
 
   ;; libpq calls the receiver from inside the calls that read the server's
   ;; messages, on their own thread. The notice is kept, and given to the
@@ -296,15 +304,17 @@
 
   (define (free! c)
     (pg-connection-state-set! c 'closed)
-    (let ([address (pg-connection-address c)] [cancel (pg-connection-cancel-address c)]
-          [socket-copy (pg-connection-socket-copy c)])
-      (pg-connection-address-set! c 0)
+    (let ([cancel (pg-connection-cancel-address c)])
       (pg-connection-cancel-address-set! c 0)
-      (when socket-copy (c-close socket-copy))
-      (unless (eqv? cancel 0) (PQcancelFinish cancel))
-      (unless (eqv? address 0) (PQfinish address)))
+      (unless (eqv? cancel 0) (PQcancelFinish cancel)))
+    (free-address! c)
     (c-close (pg-connection-wake-in c))
     (c-close (pg-connection-wake-out c)))
+
+  (define (free-address! c)
+    (let ([address (pg-connection-address c)])
+      (pg-connection-address-set! c 0)
+      (unless (eqv? address 0) (PQfinish address))))
 
   (define (leave! c)
     (pg-connection-users-set! c (fx- (pg-connection-users c) 1))
@@ -472,30 +482,22 @@
                       (or invalid (trim-end (PQerrorMessage address))))))]))]))
       (receiving #f)))
 
-  ;; Without the copy of the descriptor, giving the connection up could
-  ;; leave its statement running, so a connection is not made without one.
   (define (finish-connect! c address failure)
-    (let* ([copy (if failure -1 (c-duplicate (PQsocket address)))]
-           [failure (or failure
-                        (and (fx< copy 0)
-                             (connection-failure (pg-connection-operation c) make-pg-connection-error #f
-                               "cannot duplicate the socket's descriptor")))])
-      (with-state c
-        (pg-connection-address-set! c address)
-        (unless (fx< copy 0) (pg-connection-socket-copy-set! c copy))
-        (pg-connection-call-deadline-set! c #f)
-        (pg-connection-connect-outcome-set! c failure)
-        (cond
-          [(or failure (pg-connection-abandoned? c)) (pg-connection-abandoned?-set! c #t)]
-          [else
-           (PQsetnonblocking address 1)
-           (pg-connection-cancel-address-set! c (PQcancelCreate address))
-           (let ([settings (connection-settings address)])
-             (pg-connection-settings-set! c settings)
-             (pg-connection-encrypted?-set! c (PQsslInUse address))
-             (pg-connection-verification-set! c (server-verification address settings)))
-           (pg-connection-state-set! c 'idle)])
-        (leave! c))))
+    (with-state c
+      (pg-connection-address-set! c address)
+      (pg-connection-call-deadline-set! c #f)
+      (pg-connection-connect-outcome-set! c failure)
+      (cond
+        [(or failure (pg-connection-abandoned? c)) (pg-connection-abandoned?-set! c #t)]
+        [else
+         (PQsetnonblocking address 1)
+         (pg-connection-cancel-address-set! c (PQcancelCreate address))
+         (let ([settings (connection-settings address)])
+           (pg-connection-settings-set! c settings)
+           (pg-connection-encrypted?-set! c (PQsslInUse address))
+           (pg-connection-verification-set! c (server-verification address settings)))
+         (pg-connection-state-set! c 'idle)])
+      (leave! c)))
 
   (define (set-call-deadline! c deadline)
     (with-state c
@@ -616,9 +618,9 @@
 
   ;; A user of the connection that a continuation took away never comes back
   ;; to free it, and the server would keep its locks until the connection
-  ;; is collected; shutting the socket down ends it for the server at once.
-  ;; The copy of the descriptor is this library's to close, where libpq may
-  ;; close its own, and the system give its number away, at any moment.
+  ;; is collected, so libpq's part is freed here. Shutting the socket down
+  ;; is not enough: on macOS a server whose writes to a Unix socket wait for
+  ;; a reader waits on until the socket is closed.
   (define (pg-abandon! c)
     (check-connection 'pg-abandon! c)
     (with-state c
@@ -627,15 +629,14 @@
         (abandon! c))
       (void)))
 
-  ;; Called with the lock held.
+  ;; Called with the lock held. A user in the middle of a wait is woken
+  ;; before the socket it waits for is closed.
   (define (abandon! c)
     (unless (or (pg-connection-abandoned? c) (eq? (pg-connection-state c) 'closed))
       (pg-connection-abandoned?-set! c #t)
-      (if (fx= 0 (pg-connection-users c))
-          (free! c)
-          (let ([socket-copy (pg-connection-socket-copy c)])
-            (wake! c)
-            (when socket-copy (c-shutdown socket-copy))))
+      (cond
+        [(fx= 0 (pg-connection-users c)) (free! c)]
+        [else (wake! c) (free-address! c)])
       (changed! c))
     (void))
 

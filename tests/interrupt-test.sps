@@ -106,14 +106,25 @@
     (pg-abandon! c)
     (wait-until-gone watcher process)))
 
-(test "a connection whose user a continuation took away is ended for the server when given up"
-  (let* ([c (connect)] [process (process-of c)])
+(define (wait-until-server-waits-to-write process)
+  (unless (equal? "ClientWrite" (pg-value watcher "select wait_event from pg_stat_activity where pid = $1::int" process))
+    (sleep-milliseconds 5)
+    (wait-until-server-waits-to-write process)))
+
+(define (end-with-user-gone settings)
+  (let* ([c (pg-open settings)] [process (process-of c)])
     (call/cc
       (lambda (leave)
         (pg-for-each (lambda (i) (leave i)) c "select generate_series(1, 100000000)")))
     (check-raises assertion-violation? (pg-value c "select 1"))
+    (wait-until-server-waits-to-write process)
     (pg-abandon! c)
     (wait-until-gone watcher process)))
+
+(test "a connection whose user a continuation took away is ended for a server that waits to write"
+  (end-with-user-gone local-settings)
+  (end-with-user-gone (tcp-with '("sslmode" . "disable")))
+  (end-with-user-gone (tcp-with '("sslmode" . "require"))))
 
 (define relay-port (port-after 1))
 (define relay (start-relay relay-port port))
