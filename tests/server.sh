@@ -42,6 +42,8 @@ ssl = on
 ssl_ca_file = 'authority.crt'
 fsync = off
 timezone = 'UTC'
+log_statement = all
+log_line_prefix = '%m [%p] '
 CONFIGURATION
   cat > "$folder/data/pg_hba.conf" <<CONFIGURATION
 local all all scram-sha-256

@@ -12,8 +12,7 @@ PYTHON ?= python3
 SERVER ?= 19
 PORT ?= 7431
 PG_BIN ?= $(abspath build/servers/$(SERVER)/bin)
-PGBOUNCER ?= $(shell command -v pgbouncer 2>/dev/null)
-TESTS := $(sort $(filter-out $(if $(PGBOUNCER),,tests/bouncer-test.sps),$(wildcard tests/*-test.sps)))
+TESTS := $(sort $(wildcard tests/*-test.sps))
 
 DARWIN := $(filter Darwin,$(shell uname -s))
 comma := ,
@@ -21,6 +20,11 @@ SHA256 := $(if $(DARWIN),shasum -a 256,sha256sum)
 
 MACHINE := $(subst arm64,aarch64,$(shell uname -m))
 PLATFORM := $(MACHINE)-$(if $(DARWIN),apple-darwin,unknown-linux-gnu)
+PGBOUNCER ?= $(abspath build/pgbouncer-$(PGBOUNCER_RELEASE)/pgbouncer)
+PGBOUNCER_RELEASE := 1.26.2
+PGBOUNCER_SHA256 := bc3c7241160cda1648d34a89bea317b2a0be5db0a276b4232b4a880d603956d7
+LIBEVENT_RELEASE := 2.1.12-stable
+LIBEVENT_SHA256 := 92e6de1be9ec176428fd2367677e61ceffc2ee1cb119035037a27d346b0403bb
 LOOKUP_LIBRARY := build/tests/lookup.$(if $(DARWIN),dylib,so)
 PRELOAD := $(if $(DARWIN),DYLD_INSERT_LIBRARIES,LD_PRELOAD)=$(abspath $(LOOKUP_LIBRARY))
 
@@ -123,16 +127,18 @@ build/gen/libpq/layout.sls: src/libpq/layout.c $(LIBPQ_LIBRARY)
 
 WITH_SERVER = $(CAP) env PG_BIN='$(PG_BIN)' PGBOUNCER='$(PGBOUNCER)' PYTHON='$(PYTHON)' tests/with-server.sh $(PORT)
 
-test: build $(PG_BIN)/postgres $(LOOKUP_LIBRARY)
-	$(if $(PGBOUNCER),,@echo 'pgbouncer is not on PATH, so its test does not run' >&2)
-	$(WITH_SERVER) $(MAKE) --no-print-directory run-tests
+TEST_TOOLS := $(PG_BIN)/postgres $(PGBOUNCER) $(LOOKUP_LIBRARY)
+
+test: build $(TEST_TOOLS)
+	$(WITH_SERVER) $(PYTHON) tests/watch.py $(MAKE) --no-print-directory run-tests
 
 run-tests: $(TESTS:%=beside-server/%)
 
-$(TESTS:%=run/%): run/%: build $(PG_BIN)/postgres $(LOOKUP_LIBRARY)
-	$(WITH_SERVER) $(MAKE) --no-print-directory beside-server/$*
+$(TESTS:%=run/%): run/%: build $(TEST_TOOLS)
+	$(WITH_SERVER) $(PYTHON) tests/watch.py $(MAKE) --no-print-directory beside-server/$*
 
 $(TESTS:%=beside-server/%): beside-server/%:
+	@echo '$*'
 	@err=$$(mktemp); \
 	$(if $(filter %/lookup-test.sps,$*),$(PRELOAD)) \
 	  $(SCHEME) --libdirs '$(LIBDIRS)' --program ./$(OBJ)/$(*:.sps=.so) 2> $$err; \
@@ -151,6 +157,24 @@ $(abspath build/servers)/%/bin/postgres:
 	  file=$${line##* } && version=$${file#postgresql-} && version=$${version%-$(PLATFORM).tar.gz} && \
 	  curl -fsSLO https://github.com/theseus-rs/postgresql-binaries/releases/download/$$version/$$file && \
 	  echo "$$line" | $(SHA256) -c - && tar -xzf $$file && rm -rf $* $$file && mv $${file%.tar.gz} $*
+
+# Built here because Homebrew builds its own from source on an Intel Mac,
+# with a Haskell compiler for its manual, which takes hours.
+$(abspath build/pgbouncer-$(PGBOUNCER_RELEASE)/pgbouncer):
+	@mkdir -p build
+	cd build && \
+	  curl -fsSL -o libevent.tar.gz https://github.com/libevent/libevent/releases/download/release-$(LIBEVENT_RELEASE)/libevent-$(LIBEVENT_RELEASE).tar.gz && \
+	  curl -fsSL -o pgbouncer.tar.gz https://www.pgbouncer.org/downloads/files/$(PGBOUNCER_RELEASE)/pgbouncer-$(PGBOUNCER_RELEASE).tar.gz && \
+	  echo '$(LIBEVENT_SHA256)  libevent.tar.gz' | $(SHA256) -c - && \
+	  echo '$(PGBOUNCER_SHA256)  pgbouncer.tar.gz' | $(SHA256) -c - && \
+	  tar -xzf libevent.tar.gz && tar -xzf pgbouncer.tar.gz && rm libevent.tar.gz pgbouncer.tar.gz
+	cd build/libevent-$(LIBEVENT_RELEASE) && \
+	  { ./configure --disable-shared --disable-openssl --disable-samples --disable-libevent-regress --prefix='$(abspath build/libevent)' && \
+	    $(MAKE) install; } > build.log 2>&1 || { cat build.log; exit 1; }
+	cd build/pgbouncer-$(PGBOUNCER_RELEASE) && \
+	  { ./configure --without-cares $(if $(OPENSSL_PREFIX),--with-openssl='$(OPENSSL_PREFIX)') \
+	      LIBEVENT_CFLAGS='-I$(abspath build/libevent/include)' LIBEVENT_LIBS='$(abspath build/libevent/lib/libevent.a)' && \
+	    $(MAKE) pgbouncer; } > build.log 2>&1 || { cat build.log; exit 1; }
 
 # pgx is a client that shares no code with libpq.
 differential: build $(PG_BIN)/postgres

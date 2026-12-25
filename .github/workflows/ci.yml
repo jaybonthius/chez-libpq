@@ -4,6 +4,9 @@ on:
   schedule:
     - cron: '23 5 * * *'
   workflow_dispatch:
+    inputs:
+      runner:
+        description: The one system to test on, such as macos-26
 permissions:
   contents: read
 
@@ -16,7 +19,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        runner: [ubuntu-24.04, ubuntu-24.04-arm, macos-26, macos-26-intel]
+        runner: ${{ fromJSON(inputs.runner && format('["{0}"]', inputs.runner) || '["ubuntu-24.04", "ubuntu-24.04-arm", "macos-26", "macos-26-intel"]') }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -29,10 +32,11 @@ jobs:
       - if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y pkg-config libssl-dev pgbouncer
-          sudo systemctl stop pgbouncer || true
+          sudo apt-get install -y pkg-config libssl-dev
+      # Homebrew builds from source on an Intel Mac, and an upgrade would
+      # build OpenSSL.
       - if: runner.os == 'macOS'
-        run: brew install pkgconf openssl@3 pgbouncer
+        run: brew list --versions openssl@3 || brew install openssl@3
       - uses: jaybonthius/setup-chez-scheme@v1
       - run: make deps build
         working-directory: chez-libpq
@@ -47,7 +51,7 @@ jobs:
         timeout-minutes: 10
 
   servers:
-    if: github.event_name != 'schedule'
+    if: github.event_name != 'schedule' && !inputs.runner
     name: PostgreSQL ${{ matrix.server }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
@@ -66,8 +70,7 @@ jobs:
           path: chez-test
       - run: |
           sudo apt-get update
-          sudo apt-get install -y pkg-config libssl-dev pgbouncer
-          sudo systemctl stop pgbouncer || true
+          sudo apt-get install -y pkg-config libssl-dev
       - uses: jaybonthius/setup-chez-scheme@v1
       - run: make deps build
         working-directory: chez-libpq
