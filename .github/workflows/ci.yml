@@ -1,0 +1,84 @@
+name: ci
+on:
+  push:
+  schedule:
+    - cron: '23 5 * * *'
+  workflow_dispatch:
+permissions:
+  contents: read
+
+jobs:
+  test:
+    if: github.event_name != 'schedule'
+    name: ${{ matrix.runner }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm, macos-26, macos-26-intel]
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          path: chez-libpq
+      - uses: actions/checkout@v7
+        with:
+          repository: jaybonthius/chez-test
+          ref: 0b4c95f0722ae00eb52c41c71381aa067e06e546
+          path: chez-test
+      - if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y pkg-config libssl-dev pgbouncer
+          sudo systemctl stop pgbouncer || true
+      - if: runner.os == 'macOS'
+        run: brew install pkgconf openssl@3 pgbouncer
+      - uses: jaybonthius/setup-chez-scheme@v1
+      - run: make deps build
+        working-directory: chez-libpq
+      - run: make -k test
+        working-directory: chez-libpq
+        timeout-minutes: 15
+      - run: make -k test LEVEL=3
+        working-directory: chez-libpq
+        timeout-minutes: 15
+      - run: make differential
+        working-directory: chez-libpq
+        timeout-minutes: 10
+
+  servers:
+    if: github.event_name != 'schedule'
+    name: PostgreSQL ${{ matrix.server }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        server: [15, 16, 17, 18]
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          path: chez-libpq
+      - uses: actions/checkout@v7
+        with:
+          repository: jaybonthius/chez-test
+          ref: 0b4c95f0722ae00eb52c41c71381aa067e06e546
+          path: chez-test
+      - run: |
+          sudo apt-get update
+          sudo apt-get install -y pkg-config libssl-dev pgbouncer
+          sudo systemctl stop pgbouncer || true
+      - uses: jaybonthius/setup-chez-scheme@v1
+      - run: make deps build
+        working-directory: chez-libpq
+      - run: make -k test SERVER=${{ matrix.server }}
+        working-directory: chez-libpq
+        timeout-minutes: 15
+
+  newest-release:
+    if: github.event_name == 'schedule'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+      - run: make check-release

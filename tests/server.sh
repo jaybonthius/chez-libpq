@@ -3,6 +3,9 @@
 # A PostgreSQL server of the tests' own in FOLDER, from the programs in PG_BIN.
 set -eu
 command=$1 folder=$2 port=$3
+# Without a locale in the environment, macOS starts a thread to find one,
+# and a server refuses to run with threads.
+export LC_ALL=C
 
 case $command in
 init)
