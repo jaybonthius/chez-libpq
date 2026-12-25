@@ -1,0 +1,87 @@
+/* PostgreSQL's configure writes this header, but stops unless bison and
+   perl are installed, neither of which libpq needs. */
+
+#define PG_VERSION PG_RELEASE
+#define PACKAGE_BUGREPORT "pgsql-bugs@lists.postgresql.org"
+#define PACKAGE_NAME "PostgreSQL"
+#define DEF_PGPORT 5432
+#define DEF_PGPORT_STR "5432"
+#define PG_KRB_SRVNAM "postgres"
+
+#define BLCKSZ 8192
+#define XLOG_BLCKSZ 8192
+#define RELSEG_SIZE 131072
+#define MEMSET_LOOP_LIMIT 1024
+
+#define ALIGNOF_SHORT 2
+#define ALIGNOF_INT 4
+#define ALIGNOF_INT64_T 8
+#define ALIGNOF_DOUBLE 8
+#define MAXIMUM_ALIGNOF 8
+#define SIZEOF_LONG __SIZEOF_LONG__
+#define SIZEOF_LONG_LONG __SIZEOF_LONG_LONG__
+#define SIZEOF_SIZE_T __SIZEOF_SIZE_T__
+#define SIZEOF_VOID_P __SIZEOF_POINTER__
+#define SIZEOF_INTMAX_T 8
+
+#define pg_restrict __restrict
+#define HAVE_TYPEOF 1
+#define HAVE_VISIBILITY_ATTRIBUTE 1
+#define HAVE__BUILTIN_BSWAP16 1
+#define HAVE__BUILTIN_BSWAP32 1
+#define HAVE__BUILTIN_BSWAP64 1
+#define HAVE__BUILTIN_CLZ 1
+#define HAVE__BUILTIN_CONSTANT_P 1
+#define HAVE__BUILTIN_CTZ 1
+#define HAVE__BUILTIN_OP_OVERFLOW 1
+#define HAVE__BUILTIN_TYPES_COMPATIBLE_P 1
+#define HAVE__BUILTIN_UNREACHABLE 1
+
+#define HAVE_INET_ATON 1
+#define HAVE_INET_PTON 1
+#define HAVE_MKDTEMP 1
+#define HAVE_SA_SIGINFO 1
+#define HAVE_SOCKLEN_T 1
+#define HAVE_STRERROR_R 1
+#define HAVE_STRINGS_H 1
+#define HAVE_STRSIGNAL 1
+#define HAVE_TERMIOS_H 1
+#define HAVE_DECL_STRSEP 1
+
+#define USE_OPENSSL 1
+#define OPENSSL_API_COMPAT 0x10101000L
+#define HAVE_SSL_CTX_SET_CERT_CB 1
+#define HAVE_SSL_CTX_SET_KEYLOG_CALLBACK 1
+#define HAVE_X509_GET_SIGNATURE_INFO 1
+
+#ifdef __APPLE__
+#define PG_C_PRINTF_ATTRIBUTE printf
+#define HAVE_GETPEEREID 1
+#define HAVE_SYS_UCRED_H 1
+#define HAVE_XLOCALE_H 1
+#define STRERROR_R_INT 1
+#define HAVE_DECL_FDATASYNC 0
+#define HAVE_DECL_F_FULLFSYNC 1
+#define HAVE_DECL_MEMSET_S 1
+#define HAVE_DECL_POSIX_FADVISE 0
+#define HAVE_DECL_PREADV 1
+#define HAVE_DECL_PWRITEV 1
+#define HAVE_DECL_STRCHRNUL 0
+#define HAVE_DECL_STRLCAT 1
+#define HAVE_DECL_STRLCPY 1
+#define HAVE_DECL_TIMINGSAFE_BCMP 1
+#else
+#define PG_C_PRINTF_ATTRIBUTE gnu_printf
+#define HAVE_EXPLICIT_BZERO 1
+#define HAVE_UCHAR_H 1
+#define HAVE_DECL_FDATASYNC 1
+#define HAVE_DECL_F_FULLFSYNC 0
+#define HAVE_DECL_MEMSET_S 0
+#define HAVE_DECL_POSIX_FADVISE 1
+#define HAVE_DECL_PREADV 1
+#define HAVE_DECL_PWRITEV 1
+#define HAVE_DECL_STRCHRNUL 1
+#define HAVE_DECL_STRLCAT 0
+#define HAVE_DECL_STRLCPY 0
+#define HAVE_DECL_TIMINGSAFE_BCMP 0
+#endif
