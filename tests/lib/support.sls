@@ -1,8 +1,9 @@
 (library (support)
   (export folder port port-after local-settings tcp-settings server-major tcp-with
           connect with-connection-to
-          spawn finishes-within? milliseconds-since now sleep-milliseconds
-          full-collect memory-in-use pg-error-with-state?
+          state-of wait-for-state wait-until-gone
+          spawn milliseconds-since now sleep-milliseconds
+          full-collect memory-in-use pg-error-with-state? timed-out?
           wait-until-running shell start-relay with-variables)
   (import (chezscheme) (libpq))
 
@@ -76,6 +77,20 @@
         (sleep-milliseconds 5)
         (loop))))
 
+  (define (state-of c)
+    (let ([text (format "~s" c)] [prefix "#<pg-connection "])
+      (substring text (string-length prefix) (- (string-length text) 1))))
+
+  (define (wait-for-state c state)
+    (unless (string=? (state-of c) state)
+      (sleep-milliseconds 1)
+      (wait-for-state c state)))
+
+  (define (wait-until-gone watcher process)
+    (unless (equal? "0" (pg-value watcher "select count(*) from pg_stat_activity where pid = $1::int" process))
+      (sleep-milliseconds 5)
+      (wait-until-gone watcher process)))
+
   (define (spawn thunk)
     (let ([m (make-mutex)] [c (make-condition)] [done? #f] [value #f] [raised #f])
       (fork-thread
@@ -89,25 +104,6 @@
         (with-mutex m
           (let loop () (unless done? (condition-wait c m) (loop))))
         (if raised (raise (car raised)) value))))
-
-  ;; A thread that never finishes is left behind, so that a test of a hang
-  ;; fails instead of hanging.
-  (define (finishes-within? ms thunk)
-    (let ([m (make-mutex)] [c (make-condition)] [done? #f] [start (now)])
-      (fork-thread
-        (lambda ()
-          (guard (x [#t #f]) (thunk))
-          (with-mutex m
-            (set! done? #t)
-            (condition-broadcast c))))
-      (with-mutex m
-        (let loop ()
-          (cond
-            [done? #t]
-            [(>= (milliseconds-since start) ms) #f]
-            [else
-             (condition-wait c m (make-time 'time-duration 10000000 0))
-             (loop)])))))
 
   (define (now) (current-time 'time-monotonic))
 
@@ -126,6 +122,11 @@
 
   (define (pg-error-with-state? sqlstate)
     (lambda (c) (and (pg-error? c) (equal? (pg-error-sqlstate c) sqlstate))))
+
+  (define (timed-out? c)
+    (let* ([text (condition-message c)] [reason "timeout expired"]
+           [start (- (string-length text) (string-length reason))])
+      (and (>= start 0) (string=? (substring text start (string-length text)) reason))))
 
   ;; libpq allocates from the C heap, which Chez's own accounting does not
   ;; see.

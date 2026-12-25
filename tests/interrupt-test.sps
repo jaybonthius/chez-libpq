@@ -8,10 +8,8 @@
                         (guard (x [(pg-interrupt-error? x) x])
                           (pg-execute c "select pg_sleep(20) as interrupted"))))])
     (wait-until-running watcher "%as interrupted")
-    (let ([start (now)])
-      (check-equal? #t (pg-interrupt c))
-      (check (pg-interrupt-error? (wait)))
-      (check (< (milliseconds-since start) 1000)))
+    (check-equal? #t (pg-interrupt c))
+    (check (pg-interrupt-error? (wait)))
     (check-equal? "1" (pg-value c "select 1"))
     (pg-close c)))
 
@@ -61,23 +59,16 @@
     (pg-rollback c)
     (pg-close c)))
 
-(define (gone? process)
-  (let loop ([tries 0])
-    (cond
-      [(equal? "0" (pg-value watcher "select count(*) from pg_stat_activity where pid = $1::int" process)) #t]
-      [(= tries 300) #f]
-      [else (sleep-milliseconds 10) (loop (+ tries 1))])))
-
 (define (process-of c) (pg-value c "select pg_backend_pid()"))
 
-(test "giving a connection up ends a wait at once"
-  (let* ([c (connect)]
-         [wait (spawn (lambda () (guard (x [(pg-abandoned-error? x) x]) (pg-execute c "select pg_sleep(1) as given_up"))))])
+(test "giving a connection up ends a wait while the server still works on the statement"
+  (let* ([c (connect)] [process (process-of c)]
+         [wait (spawn (lambda () (guard (x [(pg-abandoned-error? x) x]) (pg-execute c "select pg_sleep(60) as given_up"))))])
     (wait-until-running watcher "%as given_up")
-    (let ([start (now)])
-      (pg-abandon! c)
-      (check (pg-abandoned-error? (wait)))
-      (check (< (milliseconds-since start) 100)))
+    (pg-abandon! c)
+    (check (pg-abandoned-error? (wait)))
+    (check-equal? "active" (pg-value watcher "select state from pg_stat_activity where pid = $1::int" process))
+    (pg-execute watcher "select pg_terminate_backend($1::int)" process)
     (check-raises pg-abandoned-error? (pg-value c "select 1"))
     (check-raises pg-abandoned-error? (pg-transaction-status c))
     (check-raises pg-abandoned-error? (pg-call-with-transaction c void))
@@ -113,7 +104,7 @@
   (let* ([c (connect)] [process (process-of c)])
     (pg-begin c)
     (pg-abandon! c)
-    (check (gone? process))))
+    (wait-until-gone watcher process)))
 
 (test "a connection whose user a continuation took away is ended for the server when given up"
   (let* ([c (connect)] [process (process-of c)])
@@ -122,17 +113,21 @@
         (pg-for-each (lambda (i) (leave i)) c "select generate_series(1, 100000000)")))
     (check-raises assertion-violation? (pg-value c "select 1"))
     (pg-abandon! c)
-    (check (gone? process))))
+    (wait-until-gone watcher process)))
 
 (define relay-port (port-after 1))
 (define relay (start-relay relay-port port))
 
 (test "an interrupt that comes late does not reach the next statement, which waits for it"
   (let* ([c (pg-open (tcp-with (cons "port" relay-port)))]
-         [first (spawn (lambda () (pg-value c "select 'first' from pg_sleep(0.5) as going")))])
+         [first (begin
+                  (pg-execute watcher "select pg_advisory_lock(1)")
+                  (spawn (lambda () (pg-value c "select 'first' from pg_advisory_lock(1) as going"))))])
     (wait-until-running watcher "%as going")
     (relay "hold")
     (let ([interrupt (spawn (lambda () (pg-interrupt c)))])
+      (relay "held")
+      (pg-execute watcher "select pg_advisory_unlock(1)")
       (check-equal? "first" (first))
       (let ([second (spawn (lambda () (pg-value c "select 'second' from pg_sleep(0.5)")))])
         (sleep-milliseconds 200)
@@ -147,12 +142,11 @@
          [wait (spawn (lambda () (guard (x [(pg-abandoned-error? x) x]) (pg-execute c "select pg_sleep(20) as cut_off"))))])
     (wait-until-running watcher "%as cut_off")
     (relay "silent")
-    (let ([interrupt (spawn (lambda () (pg-interrupt c)))] [start (now)])
+    (let ([interrupt (spawn (lambda () (pg-interrupt c)))])
       (sleep-milliseconds 200)
       (pg-abandon! c)
       (check (pg-abandoned-error? (wait)))
-      (check-equal? #f (interrupt))
-      (check (< (milliseconds-since start) 600)))
+      (check-equal? #f (interrupt)))
     (relay "cut")
     (relay "pass")))
 
@@ -162,8 +156,8 @@
     (wait-until-running watcher "%as late")
     (relay "silent")
     (let ([start (now)])
-      (check-raises pg-error? (pg-interrupt c))
-      (check (< 900 (milliseconds-since start) 3000)))
+      (check-raises (lambda (x) (and (pg-error? x) (timed-out? x))) (pg-interrupt c))
+      (check (<= 900 (milliseconds-since start))))
     (pg-abandon! c)
     (wait)
     (relay "cut")

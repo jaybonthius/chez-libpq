@@ -1,41 +1,48 @@
 (import (chezscheme) (test) (libpq) (support))
 
-(define (start-allocating)
-  (let* ([stop? #f]
-         [wait (spawn
-                 (lambda ()
-                   (let loop ([longest 0] [last (now)])
-                     (if stop?
-                         longest
-                         (begin
-                           (make-vector 10000 0)
-                           (collect-rendezvous)
-                           (let ([step (milliseconds-since last)]) (loop (max longest step) (now))))))))])
-    (lambda () (set! stop? #t) (wait))))
-
-(define (pause-during thunk)
-  (let ([stop (start-allocating)])
-    (thunk)
-    (stop)))
-
 (define c (connect))
+(define other (connect))
 (define relay-port (port-after 1))
 (define relay (start-relay relay-port port))
 
-(test "other threads collect while one waits for the server"
-  (check (< (pause-during (lambda () (pg-execute c "select pg_sleep(1)"))) 500))
-  (check (< (pause-during (lambda () (pg-wait-notification c 1000))) 500))
+;; A thread waiting in C that kept others from collecting would hold these up
+;; until its wait was over.
+(define (collect-some) (do ([i 0 (+ i 1)]) ((= i 5)) (collect-rendezvous)))
+
+(test "other threads collect while one waits for a statement"
+  (pg-execute other "select pg_advisory_lock(3)")
+  (pg-execute c "set lock_timeout = '30s'")
+  (let ([wait (spawn (lambda () (pg-value c "select 'done' from pg_advisory_lock(3) as locked")))])
+    (wait-until-running other "%as locked")
+    (collect-some)
+    (pg-execute other "select pg_advisory_unlock(3)")
+    (check-equal? "done" (wait))))
+
+(test "other threads collect while one waits for a notification"
+  (let ([wait (spawn (lambda () (pg-wait-notification c 30000)))])
+    (wait-for-state c "in-use")
+    (collect-some)
+    (check-equal? #t (pg-interrupt c))
+    (check-equal? #f (wait))))
+
+(test "other threads collect while one connects"
   (relay "silent")
-  (check
-    (< (pause-during
-         (lambda ()
-           (check-raises pg-connection-error?
-             (pg-open (tcp-with (cons "port" relay-port) '("connect_timeout" . 1))))))
-       500))
+  (let* ([d (make-pg-connection (tcp-with (cons "port" relay-port) '("connect_timeout" . 30)))]
+         [wait (spawn (lambda () (guard (x [(pg-connection-error? x) x]) (pg-connect! d))))])
+    (wait-for-state d "connecting")
+    (collect-some)
+    (check-equal? "connecting" (state-of d))
+    (pg-abandon! d)
+    (check (pg-abandoned-error? (wait))))
   (relay "pass"))
 
+(define (start-collecting)
+  (let* ([stop? #f]
+         [wait (spawn (lambda () (let loop () (unless stop? (make-vector 10000 0) (collect-rendezvous) (loop)))))])
+    (lambda () (set! stop? #t) (wait))))
+
 (test "connections in many threads work at once, over collections"
-  (let ([stop (start-allocating)])
+  (let ([stop (start-collecting)])
     (for-each (lambda (wait) (wait))
       (map (lambda (i)
              (spawn
@@ -64,4 +71,5 @@
   (check-equal? "1" (pg-value c "select 1")))
 
 (relay #f)
+(pg-close other)
 (pg-close c)

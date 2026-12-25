@@ -103,21 +103,27 @@
   (check-equal? '() notices))
 
 (test "a notice arrives while its statement still runs"
-  (let ([start (now)] [at #f])
-    (pg-set-notice-procedure! c (lambda (r) (set! at (milliseconds-since start))))
-    (pg-execute c "do $$ begin raise notice 'early'; perform pg_sleep(1); end $$")
-    (check (< at 800))
-    (check (>= (milliseconds-since start) 1000))
-    (pg-set-notice-procedure! c #f)))
+  ;; The statement cannot end before the notice's procedure has run.
+  (let ([holder (connect)] [arrived? #f])
+    (pg-execute holder "select pg_advisory_lock(2)")
+    (pg-execute c "set lock_timeout = '30s'")
+    (pg-set-notice-procedure! c
+      (lambda (r)
+        (set! arrived? #t)
+        (pg-execute holder "select pg_advisory_unlock(2)")))
+    (pg-execute c "do $$ begin raise notice 'early'; perform pg_advisory_xact_lock(2); end $$")
+    (check arrived?)
+    (pg-set-notice-procedure! c #f)
+    (pg-close holder)))
 
 (test "a notice procedure that raises ends the statement, and the connection goes on"
   (pg-set-notice-procedure! c (lambda (r) (raise 'enough)))
-  (let ([start (now)])
-    (check-equal? 'enough
-      (guard (x [(symbol? x) x])
-        (pg-execute c "do $$ begin raise notice 'early'; perform pg_sleep(20); end $$")))
-    (check (< (milliseconds-since start) 5000)))
+  (pg-execute c "create temp table finished()")
+  (check-equal? 'enough
+    (guard (x [(symbol? x) x])
+      (pg-execute c
+        "do $$ begin raise notice 'early'; perform pg_sleep(20); insert into finished default values; end $$")))
   (pg-set-notice-procedure! c #f)
-  (check-equal? "1" (pg-value c "select 1")))
+  (check-equal? "0" (pg-value c "select count(*) from finished")))
 
 (pg-close c)

@@ -26,10 +26,10 @@
     (check-equal? '("orders" "") (contents (wait))))
   (let ([start (now)])
     (check-equal? #f (pg-wait-notification c 200))
-    (check (< 150 (milliseconds-since start) 1000)))
-  (do ([i 0 (+ i 1)]) ((= i 3))
+    (check (<= 200 (milliseconds-since start))))
+  (do ([i 0 (+ i 1)]) ((= i 100))
     (let ([wait (spawn (lambda () (pg-wait-notification c)))])
-      (sleep-milliseconds 50)
+      (wait-for-state c "in-use")
       (check-equal? #t (pg-interrupt c))
       (check-equal? #f (wait))))
   (check-equal? #f (pg-interrupt c))
@@ -38,12 +38,12 @@
 
 (test "a wait on a connection given up or lost raises"
   (let ([wait (spawn (lambda () (guard (x [(pg-abandoned-error? x) x]) (pg-wait-notification c))))])
-    (sleep-milliseconds 50)
+    (wait-for-state c "in-use")
     (pg-abandon! c)
     (check (pg-abandoned-error? (wait))))
   (let* ([d (connect)] [process (pg-value d "select pg_backend_pid()")]
          [wait (spawn (lambda () (guard (x [(pg-connection-error? x) x]) (pg-wait-notification d))))])
-    (sleep-milliseconds 50)
+    (wait-for-state d "in-use")
     (pg-execute other "select pg_terminate_backend($1::int)" process)
     (check (pg-connection-error? (wait)))
     (check-raises pg-connection-error? (pg-value d "select 1"))

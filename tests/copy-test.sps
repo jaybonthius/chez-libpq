@@ -68,10 +68,10 @@
   (check-equal? "5" (pg-value c "select count(*) from people")))
 
 (test "a refused copy is ended, not read to its end"
-  (let ([start (now)])
-    (check-raises assertion-violation? (pg-execute c "copy (select generate_series(1, 100000000)) to stdout"))
-    (check (< (milliseconds-since start) 2000)))
-  (check-equal? "1" (pg-value c "select 1")))
+  (pg-execute c "create temp sequence copied")
+  (check-raises assertion-violation?
+    (pg-execute c "copy (select nextval('copied') from generate_series(1, 20000000)) to stdout"))
+  (check (< (string->number (pg-value c "select last_value from copied")) 20000000)))
 
 (test "a copy can be interrupted"
   (check-raises pg-interrupt-error?

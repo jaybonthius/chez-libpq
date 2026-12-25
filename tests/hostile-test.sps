@@ -23,7 +23,7 @@
   (let* ([c (connect)] [process (process-of c)])
     (pg-begin c)
     (terminate! process)
-    (sleep-milliseconds 100)
+    (wait-until-gone watcher process)
     (check-raises lost? (pg-value c "select 1"))
     (check-raises lost? (pg-value c "select 1"))
     (pg-close c)))
@@ -89,14 +89,16 @@
       (pg-close c)
       (check-raises pg-connection-error? (pg-open settings)))))
 
-(test "a procedure that raises ends a long statement at once, and the connection goes on"
-  (let ([c (connect)] [start (now)])
+(test "a procedure that raises ends a long statement, and the connection goes on"
+  (let ([c (connect)])
+    (pg-execute c "create temp sequence made")
     (do ([i 0 (+ i 1)]) ((= i 20))
       (check-equal? i
         (guard (x [(number? x) x])
-          (pg-for-each (lambda (row) (raise i)) c "select generate_series(1, 1000000000)")))
-      (check-equal? "1" (pg-value c "select 1")))
-    (check (< (milliseconds-since start) 5000))
+          (pg-for-each (lambda (row) (raise i)) c
+            "select nextval('made') from generate_series(1, 20000000)")))
+      (check (< (string->number (pg-value c "select last_value from made")) 20000000))
+      (pg-execute c "alter sequence made restart"))
     (pg-close c)))
 
 (test "a handler that returns to the row's procedure lets the rows go on"

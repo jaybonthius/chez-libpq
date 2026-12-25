@@ -7,6 +7,7 @@ peer.py LISTEN TARGET relays 127.0.0.1:LISTEN to 127.0.0.1:TARGET and obeys
 lines on standard input, answering each with "ok":
   pass      relay (the start)
   hold      accept new connections, and pass their data on only at "pass"
+  held      nothing; "ok" comes once such a connection is there
   silent    accept connections and data, and pass nothing on
   cut       reset every connection
   limit N   reset every connection once N bytes have come from the target
@@ -26,7 +27,7 @@ def down(port):
     listener = socket.socket()
     listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
     listener.bind(("127.0.0.1", port))
-    listener.listen(0)
+    listener.listen(1)
     waiting = []
     while True:
         sock = socket.socket()
@@ -45,6 +46,7 @@ def main():
     listener = socket.create_server(("127.0.0.1", listen))
     other, server_side, held, mode, left = {}, set(), set(), "pass", None
     print("ok", flush=True)
+    asked = False
 
     def close_all():
         for sock in list(other):
@@ -60,6 +62,9 @@ def main():
                 words = sys.stdin.readline().split()
                 if not words:
                     return
+                if words[0] == "held":
+                    asked = True
+                    continue
                 if words[0] == "cut":
                     close_all()
                 elif words[0] == "limit":
@@ -96,6 +101,9 @@ def main():
                         other.pop(sock, None)
                         server_side.discard(sock)
                         sock.close()
+        if asked and held:
+            asked = False
+            print("ok", flush=True)
 
 
 if sys.argv[2] == "down":
