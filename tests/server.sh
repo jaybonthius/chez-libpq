@@ -29,9 +29,11 @@ init)
     authority authority
     authority other-authority
     certificate server localhost 'subjectAltName=DNS:localhost'
+    certificate address elsewhere 'subjectAltName=IP:127.0.0.1'
     certificate client certified 'extendedKeyUsage=clientAuth'
   )
-  cp "$folder/server.crt" "$folder/server.key" "$folder/authority.crt" "$folder/data/"
+  cp "$folder/server.crt" "$folder/server.key" "$folder/address.crt" "$folder/address.key" \
+    "$folder/authority.crt" "$folder/data/"
   cat >> "$folder/data/postgresql.conf" <<CONFIGURATION
 listen_addresses = '127.0.0.1'
 port = $port

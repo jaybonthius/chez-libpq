@@ -38,6 +38,25 @@
   (check-equal? '(#t authority)
     (security (root authority) (mode "verify-ca") '("host" . "elsewhere.example"))))
 
+;; The server's processes take a new certificate up at their own pace.
+(define (serve-certificate! name)
+  (with-connection-to local-settings
+    (lambda (c)
+      (pg-execute c (format "alter system set ssl_cert_file = '~a.crt'" name))
+      (pg-execute c (format "alter system set ssl_key_file = '~a.key'" name))
+      (pg-execute c "select pg_reload_conf()")
+      (let loop ()
+        (unless (equal? (string-append name ".crt") (pg-value c "select current_setting('ssl_cert_file')"))
+          (sleep-milliseconds 10)
+          (loop))))))
+
+(test "a certificate may name an address"
+  (serve-certificate! "address")
+  (check-equal? '(#t authority-and-host)
+    (security (root authority) (mode "verify-full") '("host" . "127.0.0.1")))
+  (check-raises pg-connection-error? (security (root authority) (mode "verify-full")))
+  (serve-certificate! "server"))
+
 (test "a Unix socket is never encrypted"
   (with-connection-to (append local-settings (list (root authority) (mode "prefer")))
     (lambda (c)
