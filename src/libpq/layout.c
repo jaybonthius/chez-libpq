@@ -4,6 +4,7 @@
 #include <limits.h>
 #include <openssl/x509_vfy.h>
 #include <poll.h>
+#include <sys/socket.h>
 #include "postgres_fe.h"
 #include "libpq-fe.h"
 #include "libpq-int.h"
@@ -52,6 +53,8 @@ int main(void)
     CONSTANT("int-max", INT_MAX);
     CONSTANT("f-setfd", F_SETFD);
     CONSTANT("fd-cloexec", FD_CLOEXEC);
+    CONSTANT("f-dupfd-cloexec", F_DUPFD_CLOEXEC);
+    CONSTANT("shut-rdwr", SHUT_RDWR);
     CONSTANT("x509-v-ok", X509_V_OK);
 
     CONSTANT("connection-ok", CONNECTION_OK);

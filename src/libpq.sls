@@ -141,7 +141,7 @@
     (nongenerative) (sealed #t)
     (fields lock changed wake-in wake-out poll-set
             (mutable state) (mutable abandoned?) (mutable users)
-            (mutable address) (mutable cancel-address) (mutable canceling?) (mutable cancel-outcome)
+            (mutable address) (mutable socket-copy) (mutable cancel-address) (mutable canceling?) (mutable cancel-outcome)
             (mutable connect-outcome) (mutable call-deadline)
             (mutable operation) (mutable waiting?) (mutable interrupted?)
             (mutable notice-procedure) (mutable notices)
@@ -150,7 +150,7 @@
       (lambda (new)
         (lambda (requested wake-in wake-out)
           (new (make-mutex) (make-condition) wake-in wake-out (make-poll-set wake-in)
-               'new #f 0 0 0 #f #f #f #f #f #f #f #f '() requested '() #f 'none)))))
+               'new #f 0 0 #f 0 #f #f #f #f #f #f #f #f '() requested '() #f 'none)))))
 
   ;; The body neither raises nor waits. An interrupt could otherwise leave
   ;; a handle between libpq and its record. A thread that has to wait for
@@ -260,9 +260,11 @@
 
   (define (free! c)
     (pg-connection-state-set! c 'closed)
-    (let ([address (pg-connection-address c)] [cancel (pg-connection-cancel-address c)])
+    (let ([address (pg-connection-address c)] [cancel (pg-connection-cancel-address c)]
+          [socket-copy (pg-connection-socket-copy c)])
       (pg-connection-address-set! c 0)
       (pg-connection-cancel-address-set! c 0)
+      (when socket-copy (c-close socket-copy))
       (unless (eqv? cancel 0) (PQcancelFinish cancel))
       (unless (eqv? address 0) (PQfinish address)))
     (c-close (pg-connection-wake-in c))
@@ -379,7 +381,7 @@
                          (begin
                            (condition-wait changed lock (milliseconds->duration (min left 1000)))
                            (loop)))))]
-            [else (condition-wait changed lock (milliseconds->duration 1000)) (loop)])))))
+            [else (condition-wait changed lock) (loop)])))))
 
   (define (milliseconds->duration ms)
     (make-time 'time-duration (* (modulo ms 1000) 1000000) (quotient ms 1000)))
@@ -414,7 +416,10 @@
            (finish-connect! c 0 (connection-failure who make-pg-connection-error #f "out of memory"))]
           [else
            (PQsetNoticeReceiver address notice-receiver 0)
-           (let ([outcome (if (fx= (PQstatus address) connection-bad) 'failed (drive! c address PQconnectPoll))])
+           (let* ([invalid (invalid-timeout address)]
+                  [outcome (if (or invalid (fx= (PQstatus address) connection-bad))
+                               'failed
+                               (drive! c address PQconnectPoll))])
              (finish-connect! c address
                (case outcome
                  [(connected) #f]
@@ -426,7 +431,7 @@
                           make-pg-password-error
                           make-pg-connection-error)
                       (and (not (string=? sqlstate "")) sqlstate)
-                      (trim-end (PQerrorMessage address))))])))]))
+                      (or invalid (trim-end (PQerrorMessage address)))))])))]))
       (receiving #f)))
 
   (define (finish-connect! c address failure)
@@ -438,6 +443,7 @@
         [(or failure (pg-connection-abandoned? c)) (pg-connection-abandoned?-set! c #t)]
         [else
          (PQsetnonblocking address 1)
+         (pg-connection-socket-copy-set! c (c-duplicate (PQsocket address)))
          (pg-connection-cancel-address-set! c (PQcancelCreate address))
          (let ([settings (connection-settings address)])
            (pg-connection-settings-set! c settings)
@@ -453,9 +459,15 @@
 
   (define (timeout-deadline seconds) (and seconds (+ (milliseconds) (* 1000 seconds))))
 
+  ;; #f for no limit.
   (define (timeout-seconds text)
     (let ([n (and text (string->number text))])
       (and (fixnum? n) (fx> n 0) n)))
+
+  (define (invalid-timeout address)
+    (let ([text (c-field->string address conn-connect-timeout)])
+      (and text (not (fixnum? (string->number text)))
+           (format "invalid integer value \"~a\" for connection option \"connect_timeout\"" text))))
 
   ;; The time a name lookup may take is needed before libpq has read its
   ;; settings. One that a service file names holds from the second address
@@ -536,6 +548,11 @@
                    (set-call-deadline! c #f)
                    (loop step now deadline)))))])))
 
+  ;; A user of the connection that a continuation took away never comes back
+  ;; to free it, and the server would keep its locks until the connection
+  ;; is collected; shutting the socket down ends it for the server at once.
+  ;; The copy of the descriptor is this library's to close, where libpq may
+  ;; close its own, and the system give its number away, at any moment.
   (define (pg-abandon! c)
     (check-connection 'pg-abandon! c)
     (with-state c
@@ -543,7 +560,9 @@
         (pg-connection-abandoned?-set! c #t)
         (if (fx= 0 (pg-connection-users c))
             (free! c)
-            (wake! c))
+            (let ([socket-copy (pg-connection-socket-copy c)])
+              (wake! c)
+              (when socket-copy (c-shutdown socket-copy))))
         (changed! c))
       (void)))
 
@@ -636,6 +655,11 @@
 
   (define (give-back! c)
     (with-state c
+      (pg-connection-waiting?-set! c #f)
+      (when (pg-connection-interrupted? c)
+        (pg-connection-interrupted?-set! c #f)
+        (unless (pg-connection-abandoned? c)
+          (c-read (pg-connection-wake-in c) (make-bytevector 1) 1)))
       (pg-connection-state-set! c 'idle)
       (leave! c)))
 
@@ -1464,40 +1488,31 @@
   (define (wait-notification c timeout)
     (define who 'pg-wait-notification)
     (define deadline (and timeout (+ (milliseconds) timeout)))
-    (define (set-waiting! waiting?)
-      (with-state c
-        (when (pg-connection-interrupted? c)
-          (pg-connection-interrupted?-set! c #f)
-          (unless (pg-connection-abandoned? c)
-            (c-read (pg-connection-wake-in c) (make-bytevector 1) 1)))
-        (pg-connection-waiting?-set! c waiting?)))
     (check-connection who c)
     (call-with-connection who c
       (lambda ()
-        (set-waiting! #t)
-        (let ([r (let loop ()
-                   (let ([r (with-libpq (c address)
-                              (let ([p (PQnotifies address)])
-                                (cond
-                                  [(eqv? p 0) (fx= (PQstatus address) connection-ok)]
-                                  [else
-                                   (let ([n (make-pg-notification (c-field->string p notify-channel)
-                                              (c-field->string p notify-payload)
-                                              (foreign-ref 'int p notify-process))])
-                                     (PQfreemem p)
-                                     n)])))])
-                     (deliver-notices! c)
-                     (cond
-                       [(pg-notification? r) r]
-                       [(not r)
-                        (with-libpq (c address)
-                          (connection-failure who make-pg-connection-error #f
-                            (trim-end (PQerrorMessage address))))]
-                       [(pg-connection-interrupted? c) #f]
-                       [(await! c pollin deadline) (read-input! c) (loop)]
-                       [else #f])))])
-          (set-waiting! #f)
-          r))))
+        (with-state c (pg-connection-waiting?-set! c #t))
+        (let loop ()
+          (let ([r (with-libpq (c address)
+                     (let ([p (PQnotifies address)])
+                       (cond
+                         [(eqv? p 0) (fx= (PQstatus address) connection-ok)]
+                         [else
+                          (let ([n (make-pg-notification (c-field->string p notify-channel)
+                                     (c-field->string p notify-payload)
+                                     (foreign-ref 'int p notify-process))])
+                            (PQfreemem p)
+                            n)])))])
+            (deliver-notices! c)
+            (cond
+              [(pg-notification? r) r]
+              [(not r)
+               (with-libpq (c address)
+                 (connection-failure who make-pg-connection-error #f
+                   (trim-end (PQerrorMessage address))))]
+              [(pg-connection-interrupted? c) #f]
+              [(await! c pollin deadline) (read-input! c) (loop)]
+              [else #f]))))))
 
   ;; The settings a connection was asked for hold its password.
   (record-writer (record-type-descriptor pg-connection)
