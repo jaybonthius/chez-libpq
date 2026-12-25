@@ -39,6 +39,15 @@ OPENSSL_PREFIX := $(if $(DARWIN),$(wildcard $(shell brew --prefix openssl@3 2>/d
 OPENSSL_CFLAGS := $(if $(OPENSSL_PREFIX),-I$(OPENSSL_PREFIX)/include,$(shell pkg-config --cflags openssl 2>/dev/null))
 OPENSSL_LIBS := $(if $(OPENSSL_PREFIX),-L$(OPENSSL_PREFIX)/lib -lssl -lcrypto,$(or $(shell pkg-config --libs openssl 2>/dev/null),-lssl -lcrypto))
 
+# PostgreSQL has a file for each function that some system lacks, and its
+# configure takes those that the configuration does not say the system has;
+# so does this.
+MISSING_FUNCTIONS := $(shell $(CC) -E -dM src/libpq/pg_config.h | awk '\
+  $$3 == 1 { has[$$2] } \
+  END { count = split("explicit_bzero getpeereid inet_aton mkdtemp strlcat strlcpy strsep timingsafe_bcmp", names, " "); \
+        for (i = 1; i <= count; i++) \
+          if (!(("HAVE_" toupper(names[i])) in has) && !(("HAVE_DECL_" toupper(names[i])) in has)) print names[i] }')
+
 # PostgreSQL's own build needs bison, flex and perl for files that libpq
 # does not use, so libpq's files are compiled directly. A file that a new
 # release needs is an undefined name at the link.
@@ -49,8 +58,8 @@ LIBPQ_FILES := $(addprefix src/interfaces/libpq/,fe-auth.c fe-auth-oauth.c fe-au
   $(addprefix src/common/,base64.c cryptohash_openssl.c encnames.c hmac_openssl.c ip.c \
     jsonapi.c link-canary.c md5_common.c pg_prng.c saslprep.c scram-common.c string.c \
     unicode_norm.c wchar.c) \
-  $(addprefix src/port/,chklocale.c inet_net_ntop.c pg_strong_random.c pgstrcasecmp.c \
-    snprintf.c strerror.c $(if $(DARWIN),,getpeereid.c strlcat.c strlcpy.c timingsafe_bcmp.c))
+  $(addprefix src/port/,chklocale.c inet_net_ntop.c noblock.c pg_strong_random.c pgstrcasecmp.c \
+    snprintf.c strerror.c $(MISSING_FUNCTIONS:%=%.c))
 LIBPQ_OBJECTS := $(LIBPQ_FILES:%.c=$(LIBPQ_BUILD)/%.o)
 # JSONAPI_USE_PQEXPBUFFER, which PostgreSQL's own shared libpq is built
 # with, keeps running out of memory from ending the process.
