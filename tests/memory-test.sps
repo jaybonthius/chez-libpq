@@ -1,8 +1,6 @@
 (import (chezscheme) (test) (libpq) (support))
 
-(define c (connect))
-(pg-execute c "create temp table t(a int, b text)")
-(pg-set-notice-procedure! c (lambda (r) (void)))
+(define c #f)
 
 (define-syntax ignoring
   (syntax-rules ()
@@ -37,9 +35,15 @@
       (let ([d (connect)])
         (call/cc (lambda (leave) (pg-for-each leave d "select generate_series(1, 1000)")))))))
 
+;; libpq keeps a buffer as large as a connection has needed, so the shared
+;; connection is closed before memory is measured.
 (define (run! times)
+  (set! c (connect))
+  (pg-execute c "create temp table t(a int, b text)")
+  (pg-set-notice-procedure! c (lambda (r) (void)))
   (do ([i 0 (+ i 1)]) ((= i times))
-    (vector-for-each (lambda (round) (round)) rounds)))
+    (vector-for-each (lambda (round) (round)) rounds))
+  (pg-close c))
 
 (define (settle!)
   (do ([i 0 (+ i 1)]) ((= i 3))
@@ -64,6 +68,7 @@
         (check (< (- scheme-after scheme-before) (* 1024 1024)))))))
 
 (test "streaming a long result keeps memory flat"
+  (set! c (connect))
   (let-values ([(c-before scheme-before) (memory-in-use)])
     (let ([n 0] [most 0])
       (pg-for-each
@@ -74,6 +79,5 @@
               (set! most (max most (- (+ c scheme) c-before scheme-before))))))
         c "select i, repeat('x', 100) from generate_series(1, 1000000) i")
       (check-equal? 1000000 n)
-      (check (< most (* 2 1024 1024))))))
-
-(pg-close c)
+      (check (< most (* 2 1024 1024)))))
+  (pg-close c))
