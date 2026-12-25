@@ -48,7 +48,6 @@ int main(void)
     CONSTANT("pollfd-size", sizeof(struct pollfd));
     FIELD("pollfd-fd", struct pollfd, fd, 4);
     FIELD("pollfd-events", struct pollfd, events, 2);
-    FIELD("pollfd-revents", struct pollfd, revents, 2);
     CONSTANT("eintr", EINTR);
     CONSTANT("int-max", INT_MAX);
     CONSTANT("f-setfd", F_SETFD);
@@ -86,6 +85,7 @@ int main(void)
     FIELD("conn-address-index", PGconn, whichaddr, 4);
     FIELD("conn-connect-timeout", PGconn, connect_timeout, 8);
     FIELD("conn-sqlstate", PGconn, last_sqlstate, 6);
+    CONSTANT("conn-error-message", offsetof(PGconn, errorMessage));
 
     CONSTANT("option-size", sizeof(PQconninfoOption));
     FIELD("option-keyword", PQconninfoOption, keyword, 8);

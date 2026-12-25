@@ -1,4 +1,7 @@
-"""A TCP relay whose link a test can stall or cut.
+"""A TCP relay whose link a test can stall or cut, or a host that is down.
+
+peer.py LISTEN down listens on 127.0.0.1:LISTEN with its backlog full, so that
+a connection there gets no answer at all, as from a host that drops packets.
 
 peer.py LISTEN TARGET relays 127.0.0.1:LISTEN to 127.0.0.1:TARGET and obeys
 lines on standard input, answering each with "ok":
@@ -17,6 +20,24 @@ import sys
 def reset(sock):
     sock.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
     sock.close()
+
+
+def down(port):
+    listener = socket.socket()
+    listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    listener.bind(("127.0.0.1", port))
+    listener.listen(0)
+    waiting = []
+    while True:
+        sock = socket.socket()
+        sock.settimeout(0.2)
+        waiting.append(sock)
+        try:
+            sock.connect(("127.0.0.1", port))
+        except TimeoutError:
+            break
+    print("ok", flush=True)
+    sys.stdin.read()
 
 
 def main():
@@ -77,4 +98,7 @@ def main():
                         sock.close()
 
 
-main()
+if sys.argv[2] == "down":
+    down(int(sys.argv[1]))
+else:
+    main()

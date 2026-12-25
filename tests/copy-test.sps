@@ -67,6 +67,12 @@
   (check-raises (pg-error-with-state? "42P01") (pg-copy-out void c "copy nosuch to stdout"))
   (check-equal? "5" (pg-value c "select count(*) from people")))
 
+(test "a refused copy is ended, not read to its end"
+  (let ([start (now)])
+    (check-raises assertion-violation? (pg-execute c "copy (select generate_series(1, 100000000)) to stdout"))
+    (check (< (milliseconds-since start) 2000)))
+  (check-equal? "1" (pg-value c "select 1")))
+
 (test "a copy can be interrupted"
   (check-raises pg-interrupt-error?
     (let ([n 0])

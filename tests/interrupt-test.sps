@@ -78,10 +78,30 @@
       (pg-abandon! c)
       (check (pg-abandoned-error? (wait)))
       (check (< (milliseconds-since start) 100)))
-    (check-raises assertion-violation? (pg-value c "select 1"))
+    (check-raises pg-abandoned-error? (pg-value c "select 1"))
+    (check-raises pg-abandoned-error? (pg-transaction-status c))
+    (check-raises pg-abandoned-error? (pg-call-with-transaction c void))
+    (check-raises pg-abandoned-error? (pg-connect! c))
     (check-equal? #f (pg-interrupt c))
     (pg-abandon! c)
     (pg-close c)))
+
+(test "giving a connection up raises the same condition between statements as during one"
+  (do ([i 0 (+ i 1)]) ((= i 200))
+    (let* ([c (connect)]
+           [wait (spawn (lambda ()
+                          (guard (x [#t x])
+                            (let loop () (pg-value c "select 1") (loop)))))])
+      (sleep (make-time 'time-duration (* 37000 (modulo i 50)) 0))
+      (pg-abandon! c)
+      (check (pg-abandoned-error? (wait)))))
+  (let ([c (make-pg-connection local-settings)])
+    (pg-abandon! c)
+    (check-raises pg-abandoned-error? (pg-connect! c)))
+  (let ([c (connect)])
+    (pg-close c)
+    (pg-abandon! c)
+    (check-raises assertion-violation? (pg-value c "select 1"))))
 
 (test "a row's procedure may give the connection up"
   (let ([c (connect)] [n 0])

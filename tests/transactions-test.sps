@@ -45,6 +45,22 @@
   (check-equal? 'idle (pg-transaction-status c))
   (check-equal? '("1") (rows)))
 
+(test "ending rows early leaves a transaction open only when the statement was already done"
+  (define (end-early how rows)
+    (pg-begin c)
+    (how (format "select generate_series(1, ~a)" rows))
+    (let ([status (pg-transaction-status c)])
+      (pg-rollback c)
+      status))
+  (define (by-page sql) (check-equal? #f (pg-query-pages (lambda (page) #f) c sql)))
+  (define (by-raise sql)
+    (guard (x [(symbol? x) (void)]) (pg-for-each (lambda (i) (raise 'stop)) c sql)))
+  (for-each
+    (lambda (how)
+      (check-equal? 'open (end-early how 300))
+      (check-equal? 'failed (end-early how 10000000)))
+    (list by-page by-raise)))
+
 (test "a warning that reaches the transaction rolls it back, and one handled inside does not"
   (check-raises warning? (pg-call-with-transaction c (lambda () (insert! 2) (raise-continuable (make-warning)))))
   (check-equal? '("1") (rows))

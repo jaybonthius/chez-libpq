@@ -109,6 +109,42 @@
             "select generate_series(1, 1500)"))))
     (pg-close c)))
 
+(define (ended? x) (and (assertion-violation? x) (string=? (condition-message x) "statement has ended")))
+
+(test "a row's procedure continued after its statement ended is refused, and harms no other statement"
+  (let ([c (connect)] [again #f] [leave #f])
+    ;; What the continuation goes on to do ends in the newest call of this.
+    (define (outcome thunk)
+      (call/cc
+        (lambda (k)
+          (set! leave k)
+          (let ([v (guard (x [#t x]) (thunk))]) (leave v)))))
+    (check-equal? 1000
+      (outcome
+        (lambda ()
+          (pg-fold
+            (lambda (n i)
+              (when (= n 100) (call/cc (lambda (k) (set! again k))))
+              (+ n 1))
+            0 c "select generate_series(1, 1000)"))))
+    (check (ended? (outcome (lambda () (again #f)))))
+    (let ([other (spawn (lambda () (pg-value c "select count(*) from generate_series(1, 3000000)")))])
+      (wait-until-running watcher "%3000000%")
+      (check (ended? (outcome (lambda () (again #f)))))
+      (check-equal? "3000000" (other)))
+    (pg-close c)))
+
+(test "a handler that answers after a guard has unwound is told that the statement ended"
+  (let ([c (connect)])
+    (check-raises ended?
+      (with-exception-handler
+        (lambda (x) (if (symbol? x) 'answer (raise x)))
+        (lambda ()
+          (guard (x [(string? x) x])
+            (pg-for-each (lambda (i) (raise-continuable 'unknown)) c "select generate_series(1, 10)")))))
+    (check-equal? "1" (pg-value c "select 1"))
+    (pg-close c)))
+
 (test "a very large cell"
   (let* ([c (connect)] [n (* 200 1024 1024)] [r (pg-query c "select repeat('x', $1::int), 'after'" n)])
     (check-equal? n (bytevector-length (pg-result-bytes r 0 0)))

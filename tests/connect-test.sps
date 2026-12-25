@@ -55,6 +55,14 @@
     (pg-close c)
     (check-equal? "tester" (setting c "user"))
     (check-equal? "#<pg-connection closed>" (format "~s" c)))
+  (let ([secrets (list (cons "scram_client_key" (string-append (make-string 43 #\A) "="))
+                       (cons "scram_server_key" (string-append (make-string 43 #\B) "=")))])
+    (with-connection-to (append (tcp-with '("user" . "unencrypted") '("sslmode" . "disable")) secrets)
+      (lambda (c)
+        (check (pair? (pg-connection-settings c)))
+        (for-each
+          (lambda (s) (check (not (assoc (car s) (pg-connection-settings c)))))
+          secrets))))
   (check-equal? "#<pg-connection new>" (format "~s" (make-pg-connection tcp-settings))))
 
 (test "text is UTF-8 whatever the settings ask"
@@ -150,6 +158,41 @@
       (check-equal? (number->string port) (setting c "port"))
       (check-equal? "1" (pg-value c "select 1")))))
 
+(define down-port (port-after 4))
+(define down (start-relay down-port "down"))
+
+(test "connect_timeout goes on from an address that does not even take a connection"
+  (let ([start (now)])
+    (with-connection-to
+      (tcp-with '("host" . "localhost,localhost") '("hostaddr" . "127.0.0.1,127.0.0.1")
+        (cons "port" (format "~a,~a" down-port port)) '("connect_timeout" . 1))
+      (lambda (c) (check-equal? (number->string port) (setting c "port"))))
+    (check (< 900 (milliseconds-since start) 2000))))
+
+(test "an address that took too long says so"
+  (define (message settings)
+    (guard (x [(pg-connection-error? x) (condition-message x)]) (pg-open settings) #f))
+  (for-each
+    (lambda (port)
+      (check-equal?
+        (format "connection to server at \"127.0.0.1\", port ~a failed: timeout expired" port)
+        (message (tcp-with (cons "port" port) '("connect_timeout" . 1)))))
+    (list down-port relay-port)))
+
+(down #f)
+
+(test "connect_timeout is read as libpq reads it"
+  (for-each
+    (lambda (text)
+      (with-connection-to (append local-settings (list (cons "connect_timeout" text)))
+        (lambda (c) (check-equal? "1" (pg-value c "select 1")))))
+    '(" 5 " "+5" "" "0" "-1" "2147483647"))
+  (for-each
+    (lambda (text)
+      (check-raises pg-connection-error?
+        (pg-open (append local-settings (list (cons "connect_timeout" text))))))
+    '("#x10" "10/2" "5.0" "5 s" "99999999999" "-" "1e1")))
+
 (test "giving a connection up ends its connecting at once"
   (let* ([c (make-pg-connection (tcp-with (cons "port" relay-port)))]
          [wait (spawn (lambda () (guard (x [(pg-abandoned-error? x) x]) (pg-connect! c))))])
@@ -179,3 +222,21 @@
     (test "keepalive settings reach the socket"
       (with-connection-to (tcp-with '("keepalives_idle" . 17) '("keepalives_interval" . 5))
         (lambda (c) (check (memv 17 (keepalive-idles))))))))
+
+(define c-dup (foreign-procedure "dup" (int) int))
+(define c-close (foreign-procedure "close" (int) int))
+
+(test "a connection is not made when no descriptor is left for giving it up"
+  ;; Connections that earlier tests lost would give descriptors back.
+  (full-collect)
+  (pg-close (make-pg-connection local-settings))
+  (let* ([taken (let loop ([taken '()])
+                  (let ([fd (c-dup 0)]) (if (< fd 0) taken (loop (cons fd taken)))))]
+         ;; Two for the pipe and one for the socket.
+         [spare (list (car taken) (cadr taken) (caddr taken))])
+    (for-each c-close spare)
+    (let ([raised (guard (x [#t x]) (pg-open local-settings) #f)])
+      (for-each c-close (cdddr taken))
+      (check (pg-connection-error? raised))
+      (check-equal? "cannot duplicate the socket's descriptor" (condition-message raised))))
+  (with-connection-to local-settings (lambda (c) (check-equal? "1" (pg-value c "select 1")))))

@@ -25,6 +25,19 @@
     (check-equal? 'pg-execute (condition-who x))
     (check (not (pg-connection-error? x)))))
 
+(test "an error's offset is right where the server counts bytes"
+  (with-connection-to (append local-settings '(("dbname" . "bytes")))
+    (lambda (c)
+      (for-each
+        (lambda (sql)
+          (check-raises
+            (lambda (x) (string=? "nosuch" (substring sql (pg-error-offset x) (string-length sql))))
+            (pg-execute c sql)))
+        '("select 'éé', nosuch" "select '東京 🚀', nosuch" "select nosuch"))
+      (check-raises
+        (lambda (x) (= 13 (pg-report-internal-offset (pg-error-report x))))
+        (pg-execute c "do $$ begin perform 'éé', nosuch; end $$")))))
+
 (test "an error names the schema, table, column, type and constraint it is about"
   (let ([r (report-of (lambda () (pg-execute c "insert into child values (1, 5, 'x', 1)")))])
     (check-equal? "ERROR" (pg-report-severity r))

@@ -1,6 +1,6 @@
 (library (libpq ffi)
   (export
-    PQlibVersion PQconnectStartParams PQconnectPoll PQstatus PQerrorMessage PQsocket PQfinish
+    PQlibVersion appendPQExpBufferStr PQconnectStartParams PQconnectPoll PQstatus PQerrorMessage PQsocket PQfinish
     PQsetnonblocking PQsetNoticeReceiver PQconnectionNeedsPassword
     PQconninfo PQconninfoParse PQconndefaults PQconninfoFree
     PQhost PQport PQsslInUse PQsslStruct SSL_get_verify_result
@@ -67,6 +67,8 @@
   (define PQcancelFinish (foreign-procedure __collect_safe (libpq "PQcancelFinish") (uptr) void))
 
   (define PQlibVersion (foreign-procedure (libpq "PQlibVersion") () int))
+  (define appendPQExpBufferStr
+    (foreign-procedure (libpq "appendPQExpBufferStr") (uptr utf-8) void))
   (define PQstatus (foreign-procedure (libpq "PQstatus") (uptr) int))
   (define PQerrorMessage (foreign-procedure (libpq "PQerrorMessage") (uptr) utf-8))
   (define PQsocket (foreign-procedure (libpq "PQsocket") (uptr) int))

@@ -1,7 +1,5 @@
 (import (chezscheme) (test) (libpq) (support))
 
-;; Allocates and collects until told to stop, and answers the longest time
-;; one step took.
 (define (start-allocating)
   (let* ([stop? #f]
          [wait (spawn
@@ -53,6 +51,17 @@
                    (pg-close c)))))
            (iota 8)))
     (stop)))
+
+(test "many threads lose connections at once"
+  (for-each (lambda (wait) (wait))
+    (map (lambda (i)
+           (spawn
+             (lambda ()
+               (do ([k 0 (+ k 1)]) ((= k 3000))
+                 (make-pg-connection local-settings)
+                 (when (= 0 (modulo k 20)) (collect-rendezvous))))))
+         (iota 8)))
+  (check-equal? "1" (pg-value c "select 1")))
 
 (relay #f)
 (pg-close c)
