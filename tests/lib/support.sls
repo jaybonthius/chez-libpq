@@ -3,7 +3,7 @@
           connect with-connection-to
           spawn finishes-within? milliseconds-since now sleep-milliseconds
           full-collect memory-in-use pg-error-with-state?
-          wait-until-running shell)
+          wait-until-running shell start-relay with-variables)
   (import (chezscheme) (libpq))
 
   (define folder (getenv "PGTEST_FOLDER"))
@@ -42,6 +42,30 @@
   (define (shell format-string . arguments)
     (let ([command (apply format format-string arguments)])
       (unless (= 0 (system command)) (errorf 'shell "failed: ~a" command))))
+
+  ;; Answers a procedure that sends the relay a line and waits until it has
+  ;; obeyed; #f ends it.
+  (define (start-relay listen target)
+    (let-values ([(from to id)
+                  (apply values (process (format "exec python3 tests/peer.py ~a ~a" listen target)))])
+      (define (obeyed) (unless (equal? (get-line from) "ok") (errorf 'relay "is gone")))
+      (define (relay line)
+        (cond
+          [line (put-string to line) (newline to) (flush-output-port to) (obeyed)]
+          [else (close-port to) (close-port from)]))
+      (obeyed)
+      relay))
+
+  (define unset-variable!
+    (begin
+      (load-shared-object #f)
+      (foreign-procedure "unsetenv" (string) int)))
+
+  (define (with-variables variables thunk)
+    (for-each (lambda (v) (putenv (car v) (cdr v))) variables)
+    (let ([v (thunk)])
+      (for-each (lambda (v) (unset-variable! (car v))) variables)
+      v))
 
   ;; Another connection is asked, so that the test's own is left alone.
   (define (wait-until-running watcher sql-pattern)

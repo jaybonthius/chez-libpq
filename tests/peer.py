@@ -1,0 +1,74 @@
+"""A TCP relay whose link a test can stall or cut.
+
+peer.py LISTEN TARGET relays 127.0.0.1:LISTEN to 127.0.0.1:TARGET and obeys
+lines on standard input, answering each with "ok":
+  pass      relay (the start)
+  silent    accept connections and data, and pass nothing on
+  cut       reset every connection
+  limit N   reset every connection once N bytes have come from the target
+"""
+import select
+import socket
+import struct
+import sys
+
+
+def reset(sock):
+    sock.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
+    sock.close()
+
+
+def main():
+    listen, target = int(sys.argv[1]), int(sys.argv[2])
+    listener = socket.create_server(("127.0.0.1", listen))
+    other, server_side, mode, left = {}, set(), "pass", None
+    print("ok", flush=True)
+
+    def close_all():
+        for sock in list(other):
+            reset(sock)
+        other.clear()
+        server_side.clear()
+
+    while True:
+        watched = [sys.stdin, listener] + ([] if mode == "silent" else list(other))
+        for ready in select.select(watched, [], [])[0]:
+            if ready is sys.stdin:
+                words = sys.stdin.readline().split()
+                if not words:
+                    return
+                if words[0] == "cut":
+                    close_all()
+                elif words[0] == "limit":
+                    left = int(words[1])
+                else:
+                    mode = words[0]
+                print("ok", flush=True)
+            elif ready is listener:
+                client = listener.accept()[0]
+                server = socket.create_connection(("127.0.0.1", target))
+                other[client], other[server] = server, client
+                server_side.add(server)
+            elif ready in other:
+                peer = other[ready]
+                try:
+                    data = ready.recv(65536)
+                    if data and ready in server_side and left is not None:
+                        data = data[:left]
+                        left -= len(data)
+                    if data:
+                        peer.sendall(data)
+                except OSError:
+                    data = b""
+                if left == 0:
+                    left = None
+                    close_all()
+                    break
+                if not data:
+                    for sock in (ready, peer):
+                        other.pop(sock, None)
+                        server_side.discard(sock)
+                        sock.close()
+
+
+main()
