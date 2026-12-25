@@ -132,20 +132,22 @@
     (let ([t (current-time 'time-monotonic)])
       (+ (* (time-second t) 1000) (quotient (time-nanosecond t) 1000000))))
 
-  ;; Fields other than notices, which only the connection's user touches,
-  ;; the pipe's descriptors and lock are read and written with the lock
-  ;; held. users counts the threads inside libpq for this connection: the
+  ;; The state is changed only with the lock held; the notices belong to the
+  ;; thread using the connection. users counts the threads inside libpq for this connection: the
   ;; one connecting or running a statement, and the one canceling it. The
   ;; last of them to leave an abandoned connection frees it.
   (define-record-type (pg-connection new-connection pg-connection?)
     (nongenerative) (sealed #t)
     (fields lock changed wake-in wake-out poll-set
             (mutable state) (mutable abandoned?) (mutable users)
-            (mutable address) (mutable socket-copy) (mutable cancel-address) (mutable canceling?) (mutable cancel-outcome)
+            (mutable address) (mutable socket-copy)
+            (mutable cancel-address) (mutable canceling?) (mutable cancel-outcome)
             (mutable connect-outcome) (mutable call-deadline)
             (mutable operation) (mutable waiting?) (mutable interrupted?)
             (mutable notice-procedure) (mutable notices)
-            (mutable requested) (mutable settings pg-connection-settings* pg-connection-settings-set!) (mutable encrypted?) (mutable verification))
+            (mutable requested)
+            (mutable settings pg-connection-settings* pg-connection-settings-set!)
+            (mutable encrypted?) (mutable verification))
     (protocol
       (lambda (new)
         (lambda (requested wake-in wake-out)
@@ -555,16 +557,19 @@
   ;; close its own, and the system give its number away, at any moment.
   (define (pg-abandon! c)
     (check-connection 'pg-abandon! c)
-    (with-state c
-      (unless (or (pg-connection-abandoned? c) (eq? (pg-connection-state c) 'closed))
-        (pg-connection-abandoned?-set! c #t)
-        (if (fx= 0 (pg-connection-users c))
-            (free! c)
-            (let ([socket-copy (pg-connection-socket-copy c)])
-              (wake! c)
-              (when socket-copy (c-shutdown socket-copy))))
-        (changed! c))
-      (void)))
+    (with-state c (abandon! c)))
+
+  ;; Called with the lock held.
+  (define (abandon! c)
+    (unless (or (pg-connection-abandoned? c) (eq? (pg-connection-state c) 'closed))
+      (pg-connection-abandoned?-set! c #t)
+      (if (fx= 0 (pg-connection-users c))
+          (free! c)
+          (let ([socket-copy (pg-connection-socket-copy c)])
+            (wake! c)
+            (when socket-copy (c-shutdown socket-copy))))
+      (changed! c))
+    (void))
 
   (define (pg-close c)
     (define who 'pg-close)
@@ -574,8 +579,7 @@
       (with-state c
         (if (and (memq (pg-connection-state c) '(connecting in-use)) (not (pg-connection-abandoned? c)))
             (violation who "connection is in use" c)
-            #f)))
-    (pg-abandon! c))
+            (abandon! c)))))
 
   ;; The statement is the server's to end, asked through a connection of its
   ;; own, which names this connection and not the statement: until the
@@ -1234,7 +1238,7 @@
     (define (invalid) (assertion-violationf who "~s is not bytea's text" text))
     (define (digit i radix)
       (or (and (fx< i (string-length text))
-               (let ([d (digit-value (string-ref text i) radix)]) d))
+               (digit-value (string-ref text i) radix))
           (invalid)))
     (unless (string? text) (invalid))
     (let ([n (string-length text)])
@@ -1271,7 +1275,8 @@
 
   (define (pg-connection-settings c)
     (check-connection 'pg-connection-settings c)
-    (map (lambda (s) (cons (car s) (cdr s))) (connected-fact 'pg-connection-settings c pg-connection-settings*)))
+    (map (lambda (s) (cons (car s) (cdr s)))
+         (connected-fact 'pg-connection-settings c pg-connection-settings*)))
 
   (define (pg-encrypted? c)
     (check-connection 'pg-encrypted? c)
@@ -1506,10 +1511,10 @@
   (define pg-wait-notification
     (case-lambda
       [(c) (wait-notification c #f)]
-      [(c milliseconds)
-       (unless (and (fixnum? milliseconds) (fx>= milliseconds 0))
-         (assertion-violationf 'pg-wait-notification "~s is not a number of milliseconds" milliseconds))
-       (wait-notification c milliseconds)]))
+      [(c timeout)
+       (unless (and (fixnum? timeout) (fx>= timeout 0))
+         (assertion-violationf 'pg-wait-notification "~s is not a number of milliseconds" timeout))
+       (wait-notification c timeout)]))
 
   (define (wait-notification c timeout)
     (define who 'pg-wait-notification)
