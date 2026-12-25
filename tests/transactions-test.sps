@@ -110,13 +110,16 @@
   (check-equal? 'idle (pg-transaction-status c)))
 
 (test "a transaction whose connection is given up raises what gave it up"
-  (let ([d (connect)])
+  (let* ([d (connect)] [process (pg-value d "select pg_backend_pid()")])
     (check-raises pg-abandoned-error?
       (pg-call-with-transaction d
         (lambda ()
           (pg-execute d "insert into tx values (10, 10)")
-          (fork-thread (lambda () (sleep-milliseconds 100) (pg-abandon! d)))
-          (pg-execute d "select pg_sleep(20)"))))
+          (fork-thread (lambda () (wait-until-running other "%as unfinished") (pg-abandon! d)))
+          (pg-execute d "select pg_sleep(60) as unfinished"))))
+    ;; It holds a lock on the table until it notices.
+    (pg-execute other "select pg_terminate_backend($1::int)" process)
+    (wait-until-gone other process)
     (check-equal? '("1" "2" "3" "5") (rows))))
 
 (pg-execute c "drop table tx")

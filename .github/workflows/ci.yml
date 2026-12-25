@@ -7,6 +7,8 @@ on:
     inputs:
       runner:
         description: The one system to test on, such as macos-26
+      command:
+        description: What to run there instead of the tests
 permissions:
   contents: read
 
@@ -40,13 +42,24 @@ jobs:
       - uses: jaybonthius/setup-chez-scheme@v1
       - run: make deps build
         working-directory: chez-libpq
-      - run: make -k test
+      - if: inputs.command
+        run: ${{ inputs.command }}
+        working-directory: chez-libpq
+      - if: ${{ !inputs.command }}
+        run: make -k test
         working-directory: chez-libpq
         timeout-minutes: 15
-      - run: make -k test LEVEL=3
+      - if: ${{ !inputs.command }}
+        run: make -k test LEVEL=3
         working-directory: chez-libpq
         timeout-minutes: 15
-      - run: make differential
+      - if: ${{ !inputs.command }}
+        uses: actions/setup-go@v7
+        with:
+          go-version-file: chez-libpq/tests/differential/pgx/go.mod
+          cache: false
+      - if: ${{ !inputs.command }}
+        run: make differential
         working-directory: chez-libpq
         timeout-minutes: 10
 
