@@ -3,6 +3,7 @@
 peer.py LISTEN TARGET relays 127.0.0.1:LISTEN to 127.0.0.1:TARGET and obeys
 lines on standard input, answering each with "ok":
   pass      relay (the start)
+  hold      accept new connections, and pass their data on only at "pass"
   silent    accept connections and data, and pass nothing on
   cut       reset every connection
   limit N   reset every connection once N bytes have come from the target
@@ -21,7 +22,7 @@ def reset(sock):
 def main():
     listen, target = int(sys.argv[1]), int(sys.argv[2])
     listener = socket.create_server(("127.0.0.1", listen))
-    other, server_side, mode, left = {}, set(), "pass", None
+    other, server_side, held, mode, left = {}, set(), set(), "pass", None
     print("ok", flush=True)
 
     def close_all():
@@ -29,9 +30,10 @@ def main():
             reset(sock)
         other.clear()
         server_side.clear()
+        held.clear()
 
     while True:
-        watched = [sys.stdin, listener] + ([] if mode == "silent" else list(other))
+        watched = [sys.stdin, listener] + ([] if mode == "silent" else [s for s in other if s not in held])
         for ready in select.select(watched, [], [])[0]:
             if ready is sys.stdin:
                 words = sys.stdin.readline().split()
@@ -43,12 +45,16 @@ def main():
                     left = int(words[1])
                 else:
                     mode = words[0]
+                    if mode == "pass":
+                        held.clear()
                 print("ok", flush=True)
             elif ready is listener:
                 client = listener.accept()[0]
                 server = socket.create_connection(("127.0.0.1", target))
                 other[client], other[server] = server, client
                 server_side.add(server)
+                if mode == "hold":
+                    held.update((client, server))
             elif ready in other:
                 peer = other[ready]
                 try:

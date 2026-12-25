@@ -114,7 +114,7 @@ def unhexed(h):
 
 
 def run(name, command):
-    path = os.path.join(OUT, name)
+    path = os.path.join(OUT, name + ".out")
     subprocess.run(command + [os.path.join(OUT, "cases"), path, DATABASE], check=True, stdin=subprocess.DEVNULL)
     blocks = open(path, encoding="utf-8").read().split("end\n")
     assert blocks.pop() == ""

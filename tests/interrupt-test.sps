@@ -27,27 +27,6 @@
     (pg-close c)
     (check-equal? #f (pg-interrupt c))))
 
-(test "a late interrupt never reaches the next statement"
-  (let* ([c (connect)] [stop? #f] [sent 0]
-         [wait (spawn (lambda ()
-                        (let loop ()
-                          (unless stop?
-                            (when (pg-interrupt c) (set! sent (+ sent 1)))
-                            (loop)))))]
-         [ended 0])
-    ;; The first of each pair may be ended. The interrupter is held off
-    ;; while the second runs, but not what it sent before.
-    (do ([i 0 (+ i 1)]) ((= i 300))
-      (guard (x [(pg-interrupt-error? x) (set! ended (+ ended 1))])
-        (pg-execute c "select count(*) from generate_series(1, 20000)")))
-    (set! stop? #t)
-    (wait)
-    (do ([i 0 (+ i 1)]) ((= i 50))
-      (check-equal? "20000" (pg-value c "select count(*) from generate_series(1, 20000)")))
-    (check (> ended 0))
-    (check (> sent 0))
-    (pg-close c)))
-
 (test "a statement started right after an interrupt returned is left alone"
   (let ([c (connect)])
     (do ([i 0 (+ i 1)]) ((= i 100))
@@ -127,6 +106,21 @@
 
 (define relay-port (port-after 1))
 (define relay (start-relay relay-port port))
+
+(test "an interrupt that comes late does not reach the next statement, which waits for it"
+  (let* ([c (pg-open (tcp-with (cons "port" relay-port)))]
+         [first (spawn (lambda () (pg-value c "select 'first' from pg_sleep(0.5) as going")))])
+    (wait-until-running watcher "%as going")
+    (relay "hold")
+    (let ([interrupt (spawn (lambda () (pg-interrupt c)))])
+      (check-equal? "first" (first))
+      (let ([second (spawn (lambda () (pg-value c "select 'second' from pg_sleep(0.5)")))])
+        (sleep-milliseconds 200)
+        (check-equal? "0" (pg-value watcher "select count(*) from pg_stat_activity where query like '%second%' and pid <> pg_backend_pid()"))
+        (relay "pass")
+        (check-equal? "second" (second))
+        (check-equal? #t (interrupt))))
+    (pg-close c)))
 
 (test "with the network gone an interrupt waits, and giving up ends both"
   (let* ([c (pg-open (tcp-with (cons "port" relay-port)))]
