@@ -6,7 +6,7 @@
     pg-connection-settings pg-encrypted? pg-server-verification
     pg-server-setting pg-transaction-status
 
-    pg-execute pg-execute-script pg-query pg-query-pages pg-fold pg-for-each pg-rows pg-row
+    pg-execute pg-execute-script pg-query pg-query-pages pg-set-rows-per-page! pg-fold pg-for-each pg-rows pg-row
     pg-value
 
     pg-result? pg-result-columns pg-result-tag pg-result-row-count pg-result-row pg-result-ref
@@ -145,6 +145,8 @@
     (let ([t (current-time 'time-monotonic)])
       (+ (* (time-second t) 1000) (quotient (time-nanosecond t) 1000000))))
 
+  (define default-rows-per-page 200)
+
   ;; The state is changed only with the lock held; the notices belong to the
   ;; thread using the connection. users counts the threads inside libpq for
   ;; this connection: the one connecting or running a statement, and the one
@@ -159,7 +161,7 @@
             (mutable connect-outcome) (mutable call-deadline)
             (mutable operation) (mutable sql) (mutable waiting?) (mutable interrupted?)
             (mutable notice-procedure) (mutable notices)
-            (mutable requested)
+            (mutable requested) (mutable rows-per-page)
             (mutable settings pg-connection-settings* pg-connection-settings-set!)
             (mutable encrypted?) (mutable verification))
     (protocol
@@ -172,7 +174,7 @@
                #f #f
                #f #f #f #f
                #f '()
-               requested '() #f 'none)))))
+               requested default-rows-per-page '() #f 'none)))))
 
   ;; The body neither raises nor waits. An interrupt could otherwise leave
   ;; a handle between libpq and its record. A thread that has to wait for
@@ -1066,8 +1068,6 @@
                (connection-failure who make-pg-connection-error #f text)
                (error-failure who make-pg-error (client-report "ERROR" #f text) '())))))
 
-  (define rows-per-chunk 200)
-
   (define (run-statement! who c sql arguments on-chunk copy-in copy-out)
     (pg-connection-sql-set! c sql)
     (let ([x (make-exchange on-chunk copy-in copy-out)])
@@ -1075,7 +1075,7 @@
           (exists (lambda (v) (and (string? v) (encoding-problem who c v))) arguments)
           (send-statement! c sql arguments)
           (begin
-            (with-libpq (c address) (PQsetChunkedRowsMode address rows-per-chunk))
+            (with-libpq (c address) (PQsetChunkedRowsMode address (pg-connection-rows-per-page c)))
             (cond
               [(run-exchange! c x)]
               [(or (pair? (exchange-tags x)) (exchange-stopped? x)) x]
@@ -1111,7 +1111,7 @@
           (or (encoding-problem who c sql)
               (with-libpq (c address) (send-failure c address (PQsendQuery address text)))
               (begin
-                (with-libpq (c address) (PQsetChunkedRowsMode address rows-per-chunk))
+                (with-libpq (c address) (PQsetChunkedRowsMode address (pg-connection-rows-per-page c)))
                 (or (run-exchange! c x) (reverse (exchange-tags x)))))))))
 
   ;; A result keeps its chunks as they came and makes a string when a cell is
@@ -1136,6 +1136,13 @@
                   (set! chunks (cons chunk chunks))
                   #t))])
       (make-result (exchange-columns x) (exchange-tag x) (reverse chunks))))
+
+  ;; libpq gathers a whole page before it gives any of it up, and a row can
+  ;; be a gigabyte.
+  (define (pg-set-rows-per-page! c n)
+    (check-connection 'pg-set-rows-per-page! c)
+    (unless (and (fixnum? n) (fx<= 1 n #x7FFFFFFF)) (assertion-violation 'pg-set-rows-per-page! "not a number of rows" n))
+    (pg-connection-rows-per-page-set! c n))
 
   (define (pg-query-pages proc c sql . arguments)
     (define who 'pg-query-pages)

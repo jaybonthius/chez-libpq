@@ -23,6 +23,19 @@
           (check-equal? expected (reverse rows)))))
     '(0 1 2 199 200 201 400 401 1000)))
 
+(test "a page has as many rows as was asked for"
+  (define (sizes n)
+    (let ([sizes '()])
+      (pg-set-rows-per-page! c n)
+      (pg-query-pages (lambda (page) (set! sizes (cons (pg-result-row-count page) sizes)) #t) c series 25)
+      (reverse sizes)))
+  (check-equal? '(10 10 5) (sizes 10))
+  (check-equal? 25 (length (sizes 1)))
+  (check-equal? 25 (pg-result-row-count (pg-query c series 25)))
+  (check-equal? '(25) (sizes 200))
+  (check-raises assertion-violation? (pg-set-rows-per-page! c 0))
+  (check-raises assertion-violation? (pg-set-rows-per-page! c #x80000000)))
+
 (test "pages come as they arrive, each a result, and #f ends the statement"
   (let ([sizes '()])
     (check-equal? "SELECT 450"
