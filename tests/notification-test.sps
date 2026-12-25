@@ -15,8 +15,8 @@
 (test "those that came during other statements are kept, in order"
   (do ([i 0 (+ i 1)]) ((= i 5)) (pg-execute other "select pg_notify('orders', $1)" i))
   (pg-value c "select 1")
-  (check-equal? '("0" "1" "2" "3" "4")
-    (map (lambda (i) (pg-notification-payload (pg-wait-notification c 1000))) (iota 5)))
+  (do ([i 0 (+ i 1)]) ((= i 5))
+    (check-equal? (number->string i) (pg-notification-payload (pg-wait-notification c 1000))))
   (check-equal? #f (pg-wait-notification c 0)))
 
 (test "a wait ends when a notification comes, when its time is up, or on an interrupt"

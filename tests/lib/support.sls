@@ -47,7 +47,7 @@
   ;; obeyed; #f ends it.
   (define (start-relay listen target)
     (let-values ([(from to id)
-                  (apply values (process (format "exec python3 tests/peer.py ~a ~a" listen target)))])
+                  (apply values (process (format "exec ~a tests/peer.py ~a ~a" (or (getenv "PYTHON") "python3") listen target)))])
       (define (obeyed) (unless (equal? (get-line from) "ok") (errorf 'relay "is gone")))
       (define (relay line)
         (cond

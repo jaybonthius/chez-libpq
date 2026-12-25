@@ -106,6 +106,7 @@
 
 (build-each maybe-compile-program
   (append (filter (lambda (f) (string=? (path-parent f) "tests")) (find-files "tests" "sps"))
+          (find-files "tests/differential" "sps")
           (find-files "bench" "sps"))
   (lambda (src) (string-append object-root "/" (path-root src) ".so")))
 
