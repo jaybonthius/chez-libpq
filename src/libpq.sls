@@ -703,7 +703,7 @@
         (pg-connection-canceling?-set! c #f)
         (leave! c))))
 
-  (define (take! who c)
+  (define (take! who c waiting?)
     (let ([problem
            (with-state c
              (cond
@@ -716,13 +716,14 @@
                [else
                 (pg-connection-state-set! c 'in-use)
                 (pg-connection-operation-set! c who)
+                (pg-connection-waiting?-set! c waiting?)
                 (pg-connection-users-set! c (fx+ (pg-connection-users c) 1))
                 (pg-connection-uses-set! c (+ (pg-connection-uses c) 1))
                 #f]))])
       (cond
         [(eq? problem 'canceling)
          (wait-until c (lambda () (not (pg-connection-canceling? c))) (lambda () #f))
-         (take! who c)]
+         (take! who c waiting?)]
         [else (deliver problem)])))
 
   (define (give-back! c)
@@ -757,7 +758,10 @@
   ;; return. A continuation that leaves proc otherwise cannot be told from
   ;; an engine that suspends it, and the connection stays in use.
   (define (call-with-connection who c proc)
-    (take! who c)
+    (take! who c #f)
+    (call-with-taken c proc))
+
+  (define (call-with-taken c proc)
     (let ([given-back? #f])
       (define (finish!)
         (unless given-back?
@@ -1599,9 +1603,11 @@
     (define who 'pg-wait-notification)
     (define deadline (and timeout (+ (milliseconds) timeout)))
     (check-connection who c)
-    (call-with-connection who c
+    ;; An interrupt must find a wait to end, and not a statement, as soon
+    ;; as it finds the connection in use.
+    (take! who c #t)
+    (call-with-taken c
       (lambda ()
-        (with-state c (pg-connection-waiting?-set! c #t))
         (let loop ()
           (check-kept c)
           (let ([r (with-libpq (c address)
